@@ -25,6 +25,8 @@ services:
       # Empty = dashboard disabled (routes return 404). Avoid # and $ in the
       # value — they are special in .env/compose.
       - RELAY_DASHBOARD_TOKEN=${RELAY_DASHBOARD_TOKEN:-}
+      - RELAY_DASHBOARD_ALLOWED_IPS=${RELAY_DASHBOARD_ALLOWED_IPS:-}
+      - RELAY_DASHBOARD_TRUSTED_PROXIES=${RELAY_DASHBOARD_TRUSTED_PROXIES:-}
       # Optional multi-tenant agent registry (JSON array of {id,name,token}).
       # Empty = single "default" agent (legacy, authed by RELAY_PUBLISHER_TOKEN).
       # When RELAY_DB is set, this only SEEDS the DB once; manage agents in the

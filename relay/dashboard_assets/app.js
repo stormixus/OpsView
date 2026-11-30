@@ -210,6 +210,7 @@ function attempt(){
     .then(function(r){
       if(r.status===200){ loginMsg.textContent=''; loginMsg.className='login-msg'; fails=0; var nx=safeNext(); if(nx){ location.href=nx; return; } showApp(); }
       else if(r.status===429){ loginMsg.textContent='시도가 너무 많습니다 · 잠시 후'; loginMsg.className='login-msg warn'; pwIn.value=''; }
+      else if(r.status===403){ loginMsg.textContent='이 IP에서는 대시보드에 접근할 수 없습니다'; loginMsg.className='login-msg warn'; pwIn.value=''; }
       else { loginFail(); }
     })
     .catch(function(){ loginMsg.textContent='relay 연결 실패'; loginMsg.className='login-msg warn'; });

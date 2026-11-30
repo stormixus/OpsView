@@ -67,8 +67,11 @@ func (h *Hub) HandleDashboardLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	ip := clientIP(r.RemoteAddr)
-	if !h.pinLimiter.allowed(ip) {
+	w.Header().Set("Cache-Control", "no-store")
+	visitor := h.dashboardClientIP(r)
+	ip := visitor.String()
+	if !h.dashLimiter.allowed(ip) {
+		logDashboardLogin(r, visitor, "rate_limited")
 		http.Error(w, "too many attempts", http.StatusTooManyRequests)
 		return
 	}
@@ -76,16 +79,19 @@ func (h *Hub) HandleDashboardLogin(w http.ResponseWriter, r *http.Request) {
 		Password string `json:"password"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil {
+		logDashboardLogin(r, visitor, "invalid_request")
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
 	if subtle.ConstantTimeCompare([]byte(body.Password), []byte(h.effectiveDashToken())) != 1 {
-		h.pinLimiter.recordFailure(ip)
+		h.dashLimiter.recordFailure(ip)
+		logDashboardLogin(r, visitor, "invalid_password")
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	h.pinLimiter.recordSuccess(ip)
+	h.dashLimiter.recordSuccess(ip)
 	h.issueDashCookie(w, r)
+	logDashboardLogin(r, visitor, "success")
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -427,7 +433,9 @@ func (h *Hub) HandleDashboardStatic(w http.ResponseWriter, r *http.Request) {
 	// build's CSS/JS/logo are picked up on the next load instead of serving a
 	// stale cached version (which silently breaks the dashboard layout until a
 	// manual hard refresh).
-	w.Header().Set("Cache-Control", "no-cache")
+	if len(h.cfg.DashboardAllowedIPs) == 0 {
+		w.Header().Set("Cache-Control", "no-cache")
+	}
 	if strings.HasPrefix(r.URL.Path, "/dashboard/assets/") {
 		http.StripPrefix("/dashboard/assets/", http.FileServer(http.FS(sub))).ServeHTTP(w, r)
 		return
@@ -497,10 +505,11 @@ func (h *Hub) HandleWallPage(w http.ResponseWriter, r *http.Request) {
 }
 
 // registerDashboard wires routes onto mux only when the dashboard is enabled.
-func (h *Hub) registerDashboard(mux *http.ServeMux) {
+func (h *Hub) registerDashboard(server *http.ServeMux) {
 	if !h.dashboardEnabled() {
 		return
 	}
+	mux := http.NewServeMux()
 	mux.HandleFunc("/dashboard/api/login", h.HandleDashboardLogin)
 	mux.HandleFunc("/dashboard/api/logout", h.HandleDashboardLogout)
 	mux.HandleFunc("/dashboard/api/state", h.HandleDashboardState)
@@ -527,4 +536,7 @@ func (h *Hub) registerDashboard(mux *http.ServeMux) {
 	mux.HandleFunc("/dashboard/api/wall-layout", h.HandleWallLayout)
 	mux.HandleFunc("/dashboard", h.HandleDashboardStatic)
 	mux.HandleFunc("/dashboard/", h.HandleDashboardStatic)
+	dashboard := h.dashboardAccess(mux)
+	server.Handle("/dashboard", dashboard)
+	server.Handle("/dashboard/", dashboard)
 }

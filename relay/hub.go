@@ -49,6 +49,7 @@ type Hub struct {
 	done         chan struct{}
 	testPattern  *TestPattern
 	pinLimiter   *pinLimiter
+	dashLimiter  *pinLimiter
 
 	dashTokMu sync.RWMutex
 	dashTokDB string // dashboard password stored in the DB ("" = use env)
@@ -104,11 +105,12 @@ type Watcher struct {
 
 func NewHub(cfg Config) *Hub {
 	h := &Hub{
-		cfg:        cfg,
-		sessions:   make(map[string]*agentSession),
-		startedAt:  time.Now(),
-		done:       make(chan struct{}),
-		pinLimiter: newPinLimiter(),
+		cfg:         cfg,
+		sessions:    make(map[string]*agentSession),
+		startedAt:   time.Now(),
+		done:        make(chan struct{}),
+		pinLimiter:  newPinLimiter(),
+		dashLimiter: newPinLimiter(),
 	}
 	// Pre-create the default session so the legacy flat path always resolves.
 	h.sessions["default"] = newAgentSession("default", "default")

@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"net/http"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
@@ -150,6 +151,10 @@ type Config struct {
 	// Used as the login password unless one is stored in the DB (Store). Empty +
 	// no DB token => dashboard disabled (routes not registered).
 	DashboardToken string
+	// DashboardAllowedIPs restricts dashboard HTTP and WebSocket requests.
+	DashboardAllowedIPs []netip.Prefix
+	// DashboardTrustedProxies specifies the cloudflared peers allowed to set the client IP.
+	DashboardTrustedProxies []netip.Prefix
 	// Store is the SQLite persistence (tenant registry + settings); nil if RELAY_DB
 	// is unset.
 	Store *agentStore
@@ -168,6 +173,14 @@ func loadConfig() Config {
 		if o = strings.TrimSpace(o); o != "" {
 			origins = append(origins, o)
 		}
+	}
+	dashboardAllowedIPs, err := parseDashboardIPList(os.Getenv("RELAY_DASHBOARD_ALLOWED_IPS"))
+	if err != nil {
+		log.Fatalf("[relay] invalid RELAY_DASHBOARD_ALLOWED_IPS: %v", err)
+	}
+	dashboardTrustedProxies, err := parseDashboardIPList(os.Getenv("RELAY_DASHBOARD_TRUSTED_PROXIES"))
+	if err != nil {
+		log.Fatalf("[relay] invalid RELAY_DASHBOARD_TRUSTED_PROXIES: %v", err)
 	}
 
 	reg, err := parseAgentRegistry(os.Getenv("RELAY_AGENTS"), token)
@@ -191,12 +204,14 @@ func loadConfig() Config {
 	}
 
 	return Config{
-		Port:            port,
-		MaxWatcherQueue: 4,
-		PublisherToken:  token,
-		AllowedOrigins:  origins,
-		Agents:          reg,
-		DashboardToken:  os.Getenv("RELAY_DASHBOARD_TOKEN"),
-		Store:           store,
+		Port:                    port,
+		MaxWatcherQueue:         4,
+		PublisherToken:          token,
+		AllowedOrigins:          origins,
+		Agents:                  reg,
+		DashboardToken:          os.Getenv("RELAY_DASHBOARD_TOKEN"),
+		DashboardAllowedIPs:     dashboardAllowedIPs,
+		DashboardTrustedProxies: dashboardTrustedProxies,
+		Store:                   store,
 	}
 }
