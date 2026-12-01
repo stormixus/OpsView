@@ -71,7 +71,7 @@ func (h *Hub) HandleDashboardLogin(w http.ResponseWriter, r *http.Request) {
 	visitor := h.dashboardClientIP(r)
 	ip := visitor.String()
 	if !h.dashLimiter.allowed(ip) {
-		logDashboardLogin(r, visitor, "rate_limited")
+		h.logDashboardLogin(r, visitor, "rate_limited")
 		http.Error(w, "too many attempts", http.StatusTooManyRequests)
 		return
 	}
@@ -79,19 +79,19 @@ func (h *Hub) HandleDashboardLogin(w http.ResponseWriter, r *http.Request) {
 		Password string `json:"password"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil {
-		logDashboardLogin(r, visitor, "invalid_request")
+		h.logDashboardLogin(r, visitor, "invalid_request")
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
 	if subtle.ConstantTimeCompare([]byte(body.Password), []byte(h.effectiveDashToken())) != 1 {
 		h.dashLimiter.recordFailure(ip)
-		logDashboardLogin(r, visitor, "invalid_password")
+		h.logDashboardLogin(r, visitor, "invalid_password")
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
 	h.dashLimiter.recordSuccess(ip)
 	h.issueDashCookie(w, r)
-	logDashboardLogin(r, visitor, "success")
+	h.logDashboardLogin(r, visitor, "success")
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -511,6 +511,7 @@ func (h *Hub) registerDashboard(server *http.ServeMux) {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/dashboard/api/login", h.HandleDashboardLogin)
+	mux.HandleFunc("/dashboard/api/login-history", h.handleDashboardLoginHistory)
 	mux.HandleFunc("/dashboard/api/logout", h.HandleDashboardLogout)
 	mux.HandleFunc("/dashboard/api/state", h.HandleDashboardState)
 	mux.HandleFunc("/dashboard/api/channel-meta", h.HandleDashboardChannelMeta)

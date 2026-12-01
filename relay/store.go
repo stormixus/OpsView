@@ -2,6 +2,7 @@ package main
 
 import (
 	"database/sql"
+	"fmt"
 	"strings"
 
 	_ "modernc.org/sqlite"
@@ -54,6 +55,19 @@ func openAgentStore(path string) (*agentStore, error) {
 		order_csv TEXT NOT NULL DEFAULT '',
 		cols      INTEGER NOT NULL DEFAULT 0
 	)`); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if _, err := db.Exec(fmt.Sprintf(`CREATE TABLE IF NOT EXISTS dashboard_login (
+		id INTEGER PRIMARY KEY,
+		time_ms INTEGER NOT NULL,
+		client_ip TEXT NOT NULL,
+		outcome TEXT NOT NULL
+	);
+	CREATE TRIGGER IF NOT EXISTS prune_dashboard_login AFTER INSERT ON dashboard_login
+	BEGIN
+		DELETE FROM dashboard_login WHERE id <= NEW.id - %d;
+	END`, dashboardLoginHistoryLimit)); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -153,10 +167,10 @@ func (s *agentStore) setIPLabel(ip, label string) error {
 const settingDashboardToken = "dashboard_token"
 
 const (
-	settingAlertEnabled  = "alert_enabled"
-	settingAlertTGToken  = "alert_telegram_token"
-	settingAlertTGChat   = "alert_telegram_chat"
-	settingAlertWebhook  = "alert_webhook_url"
+	settingAlertEnabled = "alert_enabled"
+	settingAlertTGToken = "alert_telegram_token"
+	settingAlertTGChat  = "alert_telegram_chat"
+	settingAlertWebhook = "alert_webhook_url"
 )
 
 // getSetting returns a stored setting value ("" if unset).
