@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"log"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -65,7 +64,7 @@ func (h *Hub) dashboardAccess(next http.Handler) http.Handler {
 		ip := h.dashboardClientIP(r)
 		if !ip.IsValid() || (len(h.cfg.DashboardAllowedIPs) > 0 && !dashboardIPInList(ip, h.cfg.DashboardAllowedIPs)) {
 			if r.Method == http.MethodPost && r.URL.Path == "/dashboard/api/login" {
-				logDashboardLogin(r, ip, "ip_denied")
+				h.logDashboardLogin(r, ip, "ip_denied")
 			}
 			w.Header().Set("Cache-Control", "private, no-store")
 			http.Error(w, "forbidden", http.StatusForbidden)
@@ -77,8 +76,4 @@ func (h *Hub) dashboardAccess(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
-}
-
-func logDashboardLogin(r *http.Request, ip netip.Addr, outcome string) {
-	log.Printf("[relay] dashboard_login outcome=%s client_ip=%q peer=%q", outcome, ip, r.RemoteAddr)
 }

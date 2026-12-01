@@ -6,6 +6,8 @@ All notable changes to OpsView are documented here.
 
 ### Fixed
 
+- The dashboard Security panel lists the 200 most recent login attempts with time, client IP, and outcome. The relay database retains these records across restarts.
+
 - The relay audits dashboard login attempts with the client IP and result. Operators can restrict dashboard routes to approved IPv4 or IPv6 addresses and CIDRs. The dashboard login limiter tracks clients separately from viewer PIN attempts.
 
 - Same-site live tab and filter changes retain healthy shared connections for up to 20 seconds while releasing media subscriptions and decoders immediately. Logout and site changes close them; background/page-exit/network-recovery events discard cached idle connections. This targets quick revisits, with no claim of improved first cold startup.

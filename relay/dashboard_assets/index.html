@@ -292,6 +292,19 @@
                 </div>
                 <div id="pw-msg" class="tenant-msg"></div>
               </div>
+              <section class="mg-login-history" aria-labelledby="login-history-title">
+                <div class="mg-login-heading">
+                  <div class="mg-pane-head"><h2 id="login-history-title">로그인 시도 기록</h2><div class="mg-pane-sub">최근 기록을 최신순으로 표시합니다.</div></div>
+                  <button id="login-history-refresh" class="tn-gen" type="button">새로고침</button>
+                </div>
+                <div id="login-history-status" class="mg-empty" role="status"></div>
+                <div id="login-history-table" class="mg-login-table" hidden>
+                  <table aria-labelledby="login-history-title">
+                    <thead><tr><th scope="col">시각</th><th scope="col">접속 IP</th><th scope="col">결과</th></tr></thead>
+                    <tbody id="login-history-rows"></tbody>
+                  </table>
+                </div>
+              </section>
             </section>
           </div>
         </div>

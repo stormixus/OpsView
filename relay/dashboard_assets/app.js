@@ -2062,7 +2062,35 @@ function setManageTab(name){
   LS.setItem('opsview.mgtab', name);
   $$('#manageNav .mg-tab').forEach(function(b){ b.classList.toggle('active', b.dataset.mgtab===name); });
   $$('#manage-view .mg-pane').forEach(function(p){ p.classList.toggle('active', p.id==='mg-'+name); });
+  if(name==='security') loadLoginHistory();
 }
+function loadLoginHistory(){
+  var status=$('#login-history-status'), table=$('#login-history-table'), rows=$('#login-history-rows'), refresh=$('#login-history-refresh');
+  if(refresh.disabled) return;
+  refresh.disabled=true;
+  status.textContent='기록을 불러오는 중…';
+  status.hidden=false;
+  table.hidden=true;
+  rows.replaceChildren();
+  var labels={success:'성공',invalid_password:'비밀번호 불일치',rate_limited:'시도 제한',ip_denied:'IP 차단',invalid_request:'잘못된 요청'};
+  fetch('/dashboard/api/login-history', {cache:'no-store'}).then(function(r){
+    if(!r.ok) throw new Error(r.status===503?'릴레이 DB를 설정하면 로그인 기록을 볼 수 있습니다.':'로그인 기록을 불러오지 못했습니다.');
+    return r.json();
+  }).then(function(events){
+    if(!events.length){ status.textContent='표시할 로그인 기록이 없습니다.'; return; }
+    var formatter=new Intl.DateTimeFormat('ko-KR',{dateStyle:'short',timeStyle:'short'});
+    events.forEach(function(event){
+      var row=rows.insertRow();
+      row.insertCell().textContent=formatter.format(new Date(event.time));
+      row.insertCell().textContent=event.client_ip||'확인 불가';
+      row.insertCell().textContent=labels[event.outcome]||'기타';
+    });
+    status.hidden=true;
+    table.hidden=false;
+  }).catch(function(err){ status.textContent=err.message||'로그인 기록을 불러오지 못했습니다.'; })
+    .finally(function(){ refresh.disabled=false; });
+}
+$('#login-history-refresh').addEventListener('click', loadLoginHistory);
 if($('#manageNav')) $('#manageNav').addEventListener('click', function(e){ var b=e.target.closest('.mg-tab'); if(b) setManageTab(b.dataset.mgtab); });
 function loadManage(){
   setManageTab(LS.getItem('opsview.mgtab')||'branches');
