@@ -6,6 +6,9 @@ All notable changes to OpsView are documented here.
 
 ### Fixed
 
+- Desktop viewer (`viewer/`) now releases inactive tab streams cleanly on `Ops / CCTV / Mixed` transitions, skips blocking LAN reachability/discovery probes when relay streaming is active, adds shared `/surv/grid-ws` WebSocket multiplexing (up to 4 pooled connections with 20-second idle reuse and legacy fallback), caps large non-wall grids to 12 viewport-prioritized decoders, and recovers automatically from WAN stalls and disconnects.
+- Redesigned the desktop viewer UI with a clean dark console theme, Windows-aligned header bar (removing the macOS traffic-light gap on Windows), segmented grid/layout controls, inline channel reconnect badges, and lightweight GPU rendering without per-cell blur.
+
 - The dashboard Security panel lists the 200 most recent login attempts with time, client IP, and outcome. The relay database retains these records across restarts.
 
 - The relay audits dashboard login attempts with the client IP and result. Operators can restrict dashboard routes to approved IPv4 or IPv6 addresses and CIDRs. The dashboard login limiter tracks clients separately from viewer PIN attempts.
