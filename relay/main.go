@@ -50,6 +50,7 @@ func runServer() (stop func()) {
 	mux.HandleFunc("/api/snapshot", hub.HandleSnapshot)
 	mux.HandleFunc("/surv/walllayout", hub.ServeWallLayout) // live-wall overlay layout (exact path, beats /surv/)
 	mux.HandleFunc("/surv/wallorder", hub.ServeWallOrder)   // set wall tile order (drag-to-reorder)
+	mux.HandleFunc("/surv/grid-ws", hub.HandleSurvGridWS)   // multiplexed fMP4 grid WebSocket for desktop viewer
 	mux.HandleFunc("/surv/ws/", hub.ServeSurvWS)            // fMP4-over-WebSocket (more specific than /surv/)
 	mux.HandleFunc("/surv/", hub.ServeSurvHLS)
 	hub.registerDashboard(mux)

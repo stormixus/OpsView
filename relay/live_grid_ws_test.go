@@ -449,3 +449,65 @@ func TestLiveGridWSFlowWindowKeepsControlsResponsive(t *testing.T) {
 	conn.Close()
 	awaitGridCondition(t, func() bool { return next.ClientCount() == 0 })
 }
+
+func TestSurvGridWSMultiplexesWithoutDashboardCookie(t *testing.T) {
+	h := NewHub(cfgWithDash("grid-test-secret"))
+	h.getOrCreateSession("site-a", "A")
+	mux := http.NewServeMux()
+	mux.HandleFunc("/surv/grid-ws", h.HandleSurvGridWS)
+	server := httptest.NewServer(mux)
+	t.Cleanup(func() { h.Stop(); server.Close() })
+
+	hubA, seedA := seedGridTestStream(t, h, "site-a", "dvr1_ch1", 0x11)
+	hubB, seedB := seedGridTestStream(t, h, "default", "dvr2_ch3", 0x22)
+
+	for _, tc := range []struct {
+		name   string
+		query  string
+		stream string
+		hub    *survWSHub
+		seed   [][]byte
+	}{
+		{"named", "?agent=site-a", "dvr1_ch1", hubA, seedA},
+		{"default", "", "dvr2_ch3", hubB, seedB},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wsURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/surv/grid-ws" + tc.query
+			conn, resp, err := websocket.DefaultDialer.Dial(wsURL, nil)
+			if err != nil {
+				if resp != nil {
+					resp.Body.Close()
+				}
+				t.Fatalf("dial %s: %v", wsURL, err)
+			}
+			defer conn.Close()
+
+			if err := conn.WriteJSON(liveGridControl{Op: "sub", Slot: 1, Stream: tc.stream}); err != nil {
+				t.Fatal(err)
+			}
+			for i, want := range tc.seed {
+				slot, got := gridTestRead(t, conn)
+				if slot != 1 || !bytes.Equal(got, want) {
+					t.Fatalf("packet %d mismatch: slot=%d len=%d want=%d", i, slot, len(got), len(want))
+				}
+			}
+			if err := conn.WriteJSON(liveGridControl{Op: "unsub", Slot: 1}); err != nil {
+				t.Fatal(err)
+			}
+			awaitGridCondition(t, func() bool { return tc.hub.ClientCount() == 0 })
+		})
+	}
+
+	t.Run("unknown_agent_returns_404", func(t *testing.T) {
+		wsURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/surv/grid-ws?agent=missing"
+		conn, resp, err := websocket.DefaultDialer.Dial(wsURL, nil)
+		if err == nil {
+			conn.Close()
+			t.Fatal("expected dial failure for unknown agent")
+		}
+		if resp == nil || resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("expected 404 for unknown agent, got resp=%v err=%v", resp, err)
+		}
+		resp.Body.Close()
+	})
+}

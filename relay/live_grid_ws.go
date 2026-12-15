@@ -39,6 +39,26 @@ func (h *Hub) HandleDashboardLiveGridWS(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "no such agent", http.StatusNotFound)
 		return
 	}
+	h.serveLiveGridWS(w, r, session)
+}
+
+// HandleSurvGridWS serves the same multiplexed live-grid WebSocket on the
+// /surv/* surface (matching /surv/ws/, /surv/walllayout, /surv/wallorder) so
+// desktop viewers can share connections across channels without dashboard cookies.
+func (h *Hub) HandleSurvGridWS(w http.ResponseWriter, r *http.Request) {
+	agent := r.URL.Query().Get("agent")
+	session := h.sessionByID(agent)
+	if session == nil && agent == "" {
+		session = h.defaultSession()
+	}
+	if session == nil || session.survProxy == nil {
+		http.Error(w, "no such agent", http.StatusNotFound)
+		return
+	}
+	h.serveLiveGridWS(w, r, session)
+}
+
+func (h *Hub) serveLiveGridWS(w http.ResponseWriter, r *http.Request, session *agentSession) {
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
