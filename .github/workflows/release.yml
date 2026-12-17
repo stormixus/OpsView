@@ -120,8 +120,12 @@ jobs:
             linux)   ESRGAN_OS="ubuntu" ;;
           esac
           curl -L "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-${ESRGAN_VER}-${ESRGAN_OS}.zip" -o esrgan.zip
-          mkdir -p esrgan
-          unzip -o esrgan.zip -d esrgan-tmp
+          mkdir -p esrgan esrgan-tmp
+          if command -v unzip >/dev/null 2>&1; then
+            unzip -o esrgan.zip -d esrgan-tmp
+          else
+            powershell.exe -NoProfile -Command "Expand-Archive -Force -Path 'esrgan.zip' -DestinationPath 'esrgan-tmp'"
+          fi
           cp esrgan-tmp/realesrgan-ncnn-vulkan* esrgan/ || true
           cp -r esrgan-tmp/models esrgan/
           rm -rf esrgan-tmp esrgan.zip
@@ -232,7 +236,15 @@ jobs:
           java-version: "17"
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        shell: bash
+        run: |
+          SDKMGR=$(command -v sdkmanager || find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1)
+          if [ -z "$SDKMGR" ]; then
+            echo "sdkmanager not found under ${ANDROID_HOME:-/usr/local/lib/android/sdk}" >&2
+            exit 1
+          fi
+          yes | "$SDKMGR" --licenses >/dev/null 2>&1 || true
+          "$SDKMGR" "platforms;android-34" "build-tools;34.0.0" "platform-tools"
 
       - name: Set version from tag
         shell: bash
