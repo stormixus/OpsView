@@ -1,5 +1,7 @@
 package proto
 
+import "encoding/json"
+
 // Hello is the HELLO message payload (JSON-encoded).
 type Hello struct {
 	Role          string   `json:"role"`               // "publisher" or "watcher"
@@ -137,4 +139,22 @@ type SurvEventThumb struct {
 	ChID    string `json:"ch_id"` // "dvr1_ch2" — matches the event/stream path
 	TS      int64  `json:"ts"`    // unix MILLISECONDS — SAME value as the matching SurvEvent edge that opened the event
 	Jpeg    []byte `json:"jpeg"`  // raw JPEG (Go json encodes []byte as base64)
+}
+
+const CameraPeerSupport = "camera-peer-v1"
+
+// CameraPeer carries SDP only over the authenticated OVP session. Watcher
+// is assigned by the relay and stripped before delivery to the viewer.
+type CameraPeer struct {
+	Watcher uint32 `json:"watcher,omitempty"`
+	ID      uint32 `json:"id"`
+	Action  string `json:"action"`
+	DVR     int64  `json:"dvr,omitempty"`
+	Channel int    `json:"channel,omitempty"`
+	SDP     string `json:"sdp,omitempty"`
+}
+
+func (p CameraPeer) Message() []byte {
+	b, _ := json.Marshal(p)
+	return MarshalMessage(MsgCameraPeer, b)
 }

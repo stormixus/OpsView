@@ -168,7 +168,7 @@ func (a *Agent) connect() error {
 		AgentID:       a.cfg.AgentID,
 		Client:        "opsview-agent",
 		ClientVersion: Version,
-		Supports:      []string{"zstd"},
+		Supports:      []string{"zstd", proto.CameraPeerSupport},
 	}
 	profileStr := "1080"
 	if a.profile.Load() == 720 {
@@ -228,6 +228,8 @@ func (a *Agent) connect() error {
 }
 
 func (a *Agent) readPump(conn *websocket.Conn) {
+	peers := newCameraPeers()
+	defer peers.stop(0, 0)
 	for {
 		_, data, err := conn.ReadMessage()
 		if err != nil {
@@ -240,7 +242,9 @@ func (a *Agent) readPump(conn *websocket.Conn) {
 		if err != nil {
 			continue
 		}
-		if hdr.Type == proto.MsgError {
+		if hdr.Type == proto.MsgCameraPeer {
+			peers.handle(a, conn, data[proto.HeaderSize:])
+		} else if hdr.Type == proto.MsgError {
 			var errMsg proto.ErrorMsg
 			if json.Unmarshal(data[proto.HeaderSize:], &errMsg) == nil {
 				log.Printf("[agent] relay error: %d %s", errMsg.Code, errMsg.Message)

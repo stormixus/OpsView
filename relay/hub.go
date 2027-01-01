@@ -7,6 +7,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -328,6 +329,7 @@ func (h *Hub) HandlePublish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sess.publisher = conn
+	sess.cameraPeer = slices.Contains(hello.Supports, proto.CameraPeerSupport)
 	sess.pin = auth.PIN
 	sess.mu.Unlock()
 	sess.connectedAt.Store(time.Now().UnixMilli())
@@ -343,6 +345,7 @@ func (h *Hub) HandlePublish(w http.ResponseWriter, r *http.Request) {
 		sess.mu.Lock()
 		if sess.publisher == conn {
 			sess.publisher = nil
+			sess.cameraPeer = false
 			sess.pin = ""
 		}
 		sess.mu.Unlock()
@@ -372,6 +375,8 @@ func (h *Hub) HandlePublish(w http.ResponseWriter, r *http.Request) {
 		sess.bytesIn.Add(int64(len(data)))
 
 		switch hdr.Type {
+		case proto.MsgCameraPeer:
+			sess.peerReply(data[proto.HeaderSize:])
 		case proto.MsgSurvConfig:
 			// Stamp the session (tenant) id into the config so watchers learn the
 			// /surv path scope to use (named agents are namespaced as
@@ -491,8 +496,12 @@ func (h *Hub) HandleWatch(w http.ResponseWriter, r *http.Request) {
 
 	log.Printf("[relay:%s] watcher authenticated from %s (id=%d)", sess.id, watcher.ip, watcher.id)
 
+	usedPeer := false
 	defer func() {
 		sess.removeWatcher(watcher)
+		if usedPeer {
+			sess.sendToPublisher(proto.CameraPeer{Watcher: watcher.id, Action: "leave"}.Message())
+		}
 		log.Printf("[relay:%s] watcher disconnected: %s", sess.id, watcher.ip)
 	}()
 
@@ -509,6 +518,20 @@ func (h *Hub) HandleWatch(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			switch hdr.Type {
+			case proto.MsgCameraPeer:
+				if signal, ok := peerRequest(watcher.id, data[proto.HeaderSize:]); ok {
+					sess.mu.RLock()
+					supported := sess.cameraPeer
+					sess.mu.RUnlock()
+					if !supported {
+						if signal.Action == "offer" {
+							sess.routePeerReply(proto.CameraPeer{Watcher: watcher.id, ID: signal.ID, Action: "failed"})
+						}
+						continue
+					}
+					usedPeer = true
+					sess.sendToPublisher(signal.Message())
+				}
 			case proto.MsgControl:
 				sess.sendControlToPublisher(data)
 			case proto.MsgSurvSnapshot:

@@ -17,6 +17,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"golang.org/x/mod/semver"
 )
 
 const (
@@ -264,7 +266,7 @@ func CheckForUpdate() (*UpdateInfo, error) {
 		ReleaseURL: release.HTMLURL,
 	}
 
-	if Version != "dev" && release.TagName != Version {
+	if semver.IsValid(Version) && semver.Compare(release.TagName, Version) > 0 {
 		info.Available = true
 	}
 

@@ -33,6 +33,7 @@ const (
 	MsgAgentControl   MessageType = 12 // Agent control (relay→publisher): e.g. reconnect/rediscover DVRs
 	MsgSurvEvent      MessageType = 13 // DVR motion/analytics event edge (publisher→relay)
 	MsgSurvEventThumb MessageType = 14 // JPEG snapshot captured at an event's start (publisher→relay)
+	MsgCameraPeer     MessageType = 15 // camera-only WebRTC signaling
 )
 
 func (m MessageType) String() string {
@@ -63,6 +64,8 @@ func (m MessageType) String() string {
 		return "AGENT_CONTROL"
 	case MsgSurvEvent:
 		return "SURV_EVENT"
+	case MsgCameraPeer:
+		return "CAMERA_PEER"
 	case MsgSurvEventThumb:
 		return "SURV_EVENT_THUMB"
 	default:

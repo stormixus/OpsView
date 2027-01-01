@@ -17,6 +17,7 @@ type agentSession struct {
 
 	mu         sync.RWMutex
 	publisher  *websocket.Conn
+	cameraPeer bool
 	pubWriteMu sync.Mutex
 	watchers   map[*Watcher]struct{}
 	pin        string // watcher PIN advertised by this agent's publisher
