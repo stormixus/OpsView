@@ -28,9 +28,15 @@ Type: dirifempty; Name: "{userprograms}\OpsView"
 Name: "{userprograms}\OpsView"; Filename: "{app}\opsview-viewer.exe"
 
 [Run]
+Filename: "{app}\opsview-viewer.exe"; Flags: nowait; Check: ViewerUpdate
 Filename: "{app}\opsview-viewer.exe"; Description: "OpsView 실행"; Flags: nowait postinstall skipifsilent
 
 [Code]
+function ViewerUpdate: Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:OPSVIEWUPDATE|0}') = '1');
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Link: String;

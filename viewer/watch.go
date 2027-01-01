@@ -55,7 +55,11 @@ func runViewer(ctx context.Context, cmds <-chan command, o *output) {
 	local := NewCCTVManager()
 	local.startup(ctx)
 	defer local.Shutdown()
-	path := filepath.Join(filepath.Dir(local.dbPath), "relay-url")
+	dir := filepath.Dir(local.dbPath)
+	o.status(ctx, "compact", fmt.Sprint(compactEnabled(dir)))
+	updates := make(chan string, 1)
+	go viewerUpdates(ctx, o, updates)
+	path := filepath.Join(dir, "relay-url")
 	b, _ := os.ReadFile(path)
 	endpoint := strings.TrimSpace(string(b))
 	if os.Getenv("WATCH_URL") != "" {
@@ -158,30 +162,17 @@ func runViewer(ctx context.Context, cmds <-chan command, o *output) {
 					o.status(ctx, "notice", "자동 시작 설정 실패")
 				}
 				o.status(ctx, "auto", fmt.Sprint(isAutoStartEnabled()))
+			case "compact":
+				if saveCompact(dir, c.Value == "true") != nil {
+					o.status(ctx, "notice", "몰입 설정 저장 실패")
+				}
 			case "update", "install":
-				go func() {
-					up := NewUpdater()
-					up.startup(ctx)
-					info, err := up.CheckForUpdate()
-					if err != nil {
-						o.status(ctx, "notice", "업데이트 확인 실패")
-						return
-					}
-					if info.Available && info.DownloadURL != "" {
-						if c.Action == "install" {
-							o.status(ctx, "notice", "다운로드 및 서명 확인 중…")
-							msg, err := up.DownloadAndInstall(info.DownloadURL)
-							if err != nil {
-								msg = "업데이트 설치 또는 서명 검증 실패"
-							}
-							o.status(ctx, "notice", msg)
-						} else {
-							o.status(ctx, "upgrade", "새 버전  "+info.LatestVer)
-						}
-					} else {
-						o.status(ctx, "notice", "최신 버전  "+info.LatestVer)
-					}
-				}()
+				select {
+				case updates <- c.Action:
+				case <-ctx.Done():
+					return
+				}
+
 			default:
 				select {
 				case controls <- c:

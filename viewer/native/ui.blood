@@ -136,7 +136,6 @@ priv fn preferences(s: Wall, mut v: ui.View<Msg>) {
                 act(mut v,"auto",if s.auto { "로그인 시 자동 실행  ·  켬" } else { "로그인 시 자동 실행  ·  끔" },s.auto)
                 act(mut v,"detect",if s.detect { "움직임 감지  ·  켬" } else { "움직임 감지  ·  끔" },s.detect)
                 act(mut v,"update","업데이트 확인",false)
-                if s.upgrade { act(mut v,"install","서명 검증 후 업데이트 설치",true) }
                 if s.local && !s.ids.is_empty() {
                     act(mut v,"edit","DVR 수정",false)
                     act(mut v,"discover","채널 다시 검색",false)
@@ -155,13 +154,30 @@ priv fn preferences(s: Wall, mut v: ui.View<Msg>) {
 }
 
 priv fn draw(_id: u8, s: Wall, mut v: ui.View<Msg>) {
-    v.col("root",ui.Box { h:.Fill,style:bg(mut v,0x0a101a,0.0) }) { mut v =>
-        if !s.online { login(s,mut v) }
-        else {
-            v.key(.Escape,ui.Mods {},.Act { key:"back" })
-            if s.settings || s.adding || s.rename { preferences(s,mut v) }
-            else { dashboard(s,mut v) }
+    v.stack("app",ui.Box.fill()) { mut v =>
+        v.col("root",ui.Box { h:.Fill,style:bg(mut v,0x0a101a,0.0) }) { mut v =>
+            if !s.online { login(s,mut v) }
+            else {
+                v.key(.Escape,ui.Mods {},.Act { key:"back" })
+                if s.settings || s.adding || s.rename { preferences(s,mut v) }
+                else { dashboard(s,mut v) }
+            }
+        }
+        if !s.upgrade.is_empty() {
+            v.col("updateAnchor",ui.Box { h:.Fill,justify:.End,pad:ui.Insets.all(16.0) }) { mut v =>
+                v.col("updateCard",ui.Box { w:.Hug,h:.Hug,pad:ui.Insets.all(16.0),gap:10.0,style:bg(mut v,0x182637,13.0) }) { mut v =>
+                    ink(mut v,"OpsView ${s.upgrade} 업데이트",0xf5f9ff,16.0,true)
+                    if s.update_note.is_empty() {
+                        ink(mut v,"설치 후 앱이 자동으로 다시 열립니다.",0xbac9da,12.0,false)
+                    } else { ink(mut v,s.update_note,0xbac9da,12.0,false) }
+                    if !s.installing {
+                        v.row("actions",ui.Box { w:.Hug,gap:8.0 }) { mut v =>
+                            act(mut v,"install",if s.update_note.is_empty() { "지금 업데이트" } else { "다시 시도" },true)
+                            act(mut v,"dismissUpdate","나중에",false)
+                        }
+                    }
+                }
+            }
         }
     }
 }
-

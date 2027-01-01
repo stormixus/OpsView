@@ -17,6 +17,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"golang.org/x/mod/semver"
 )
 
 // Version is set at build time via ldflags.
@@ -144,7 +146,7 @@ func (u *Updater) CheckForUpdate() (*UpdateInfo, error) {
 	}
 	req.Header.Set("Accept", "application/vnd.github.v3+json")
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -154,39 +156,44 @@ func (u *Updater) CheckForUpdate() (*UpdateInfo, error) {
 		return nil, fmt.Errorf("GitHub API: %s", resp.Status)
 	}
 
-	var release struct {
-		TagName string `json:"tag_name"`
-		HTMLURL string `json:"html_url"`
-		Assets  []struct {
-			Name               string `json:"name"`
-			BrowserDownloadURL string `json:"browser_download_url"`
-			Size               int64  `json:"size"`
-		} `json:"assets"`
-	}
+	var release viewerRelease
 	if err := json.NewDecoder(resp.Body).Decode(&release); err != nil {
 		return nil, err
 	}
 
-	info := &UpdateInfo{
-		CurrentVer: Version,
-		LatestVer:  release.TagName,
-		ReleaseURL: release.HTMLURL,
-	}
+	return release.update(Version), nil
+}
 
-	if Version != "dev" && release.TagName != Version {
-		info.Available = true
-	}
+type viewerAsset struct {
+	Name               string `json:"name"`
+	BrowserDownloadURL string `json:"browser_download_url"`
+	Size               int64  `json:"size"`
+}
+type viewerRelease struct {
+	TagName string        `json:"tag_name"`
+	HTMLURL string        `json:"html_url"`
+	Assets  []viewerAsset `json:"assets"`
+}
 
-	suffix := platformSuffix()
-	for _, a := range release.Assets {
-		if suffix != "" && strings.Contains(a.Name, suffix) {
-			info.DownloadURL = a.BrowserDownloadURL
+func (r viewerRelease) update(current string) *UpdateInfo {
+	info := &UpdateInfo{CurrentVer: current, LatestVer: r.TagName, ReleaseURL: r.HTMLURL}
+	if !semver.IsValid(current) || semver.Prerelease(r.TagName) != "" || semver.Compare(r.TagName, current) <= 0 || platformSuffix() == "" {
+		return info
+	}
+	name := "opsview-viewer-" + platformSuffix()
+	link := fmt.Sprintf("https://github.com/%s/%s/releases/download/%s/%s", ghOwner, ghRepo, r.TagName, name)
+	var signed bool
+	for _, a := range r.Assets {
+		if a.Name == name && a.BrowserDownloadURL == link {
+			info.DownloadURL = link
 			info.AssetSize = a.Size
-			break
+		}
+		if a.Name == name+".sig" && a.BrowserDownloadURL == link+".sig" {
+			signed = true
 		}
 	}
-
-	return info, nil
+	info.Available = signed && info.DownloadURL != ""
+	return info
 }
 
 // DownloadAndInstall downloads the update, verifies its Ed25519 signature, and
@@ -249,14 +256,12 @@ func (u *Updater) downloadToTemp(client *http.Client, downloadURL string) (strin
 		return "", nil, fmt.Errorf("bad status: %s", resp.Status)
 	}
 
-	fileName := filepath.Base(downloadURL)
-	tmpPath := filepath.Join(os.TempDir(), fileName)
-
-	f, err := os.Create(tmpPath)
+	f, err := os.CreateTemp("", "opsview-*-"+filepath.Base(downloadURL))
 	if err != nil {
 		return "", nil, err
 	}
 
+	tmpPath := f.Name()
 	h := sha256.New()
 	buf := make([]byte, 32*1024)
 
@@ -307,22 +312,16 @@ func fetchSignature(client *http.Client, sigURL string) (string, error) {
 // runInstaller launches the verified installer for the current platform.
 func (u *Updater) runInstaller(tmpPath string) (string, error) {
 	switch runtime.GOOS {
-	case "windows":
-		// Per-user installer. No elevation is needed.
-		cmd := exec.Command(tmpPath)
-		if err := cmd.Start(); err != nil {
+	case "windows", "darwin":
+		exe, err := os.Executable()
+		if err == nil {
+			err = installViewer(exe, tmpPath)
+		}
+		if err != nil {
+			os.Remove(tmpPath)
 			return "", err
 		}
 		os.Exit(0)
-		return "", nil
-
-	case "darwin":
-		cmd := exec.Command("open", tmpPath)
-		if err := cmd.Start(); err != nil {
-			return "", err
-		}
-		os.Exit(0)
-		return "", nil
 
 	case "linux":
 		execPath, err := os.Executable()

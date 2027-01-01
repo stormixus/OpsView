@@ -75,7 +75,9 @@ priv struct Wall {
     edit: bool = false
     high: bool = false
     detect: bool = false
-    upgrade: bool = false
+    upgrade: str = ""
+    update_note: str = ""
+    installing: bool = false
     compact: bool = false
     status: str = ""
     host: str = ""
@@ -103,7 +105,11 @@ priv fn apply_event(mut s: Wall, e: Event) {
         "savedRelay" => { s.saved_relay = e.text.clone(); s.forget_confirm = false; s.remember = false }
         "address" => s.inputs[0] = e.text.clone()
         "auto" => s.auto = e.text == "true"
-        "upgrade" => { s.upgrade = true; s.status = e.text.clone() }
+        "compact" => s.compact = e.text == "true"
+        "upgrade" => { s.upgrade = e.text.clone(); s.update_note = "" }
+        "installing" => { s.installing = true; s.update_note = e.text.clone() }
+        "installFailed" => { s.installing = false; s.update_note = e.text.clone() }
+        "upToDate" => { s.installing = false; s.upgrade = ""; s.status = e.text.clone() }
         "notice" => s.status = e.text.clone()
         "error" | "offline" | "retry" | "connecting" => {
             s.online = false
@@ -130,7 +136,6 @@ priv fn apply_event(mut s: Wall, e: Event) {
             s.host = e.text.clone()
             s.inputs[1] = ""
             s.inputs[5] = ""
-            s.compact = false
             s.status = ""
         }
         "edit" => {
@@ -181,6 +186,19 @@ priv fn protocols(i: u64) -> str {
 
 priv fn use_saved(s: Wall) -> bool {
     !s.saved_relay.is_empty() && s.inputs[0] == s.saved_relay && s.inputs[1].is_empty()
+}
+
+priv fn Wall.set_compact(mut s: Wall, value: bool) {
+    if s.compact == value { return }
+    s.compact = value
+    s.queue.push(Request { action:"compact", value:if value { "true" } else { "false" } })
+}
+
+priv fn Wall.install(mut s: Wall) {
+    if s.installing || s.upgrade.is_empty() { return }
+    s.installing = true
+    s.update_note = "업데이트 준비 중…"
+    s.queue.push(Request { action:"install" })
 }
 
 priv fn on(mut s: Wall, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
@@ -274,9 +292,11 @@ priv fn on(mut s: Wall, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 }
                 "auto" => s.queue.push(Request { action:"auto", value:if s.auto { "false" } else { "true" } })
                 "full" => cmds.fullscreen()
-                "compact" => s.compact = !s.compact
+                "compact" => s.set_compact(!s.compact)
+                "dismissUpdate" => { if !s.installing { s.upgrade = "" } }
+                "install" => s.install()
                 "back" => {
-                    if s.focus >= s.tiles.len() { s.compact = false }
+                    if !s.settings && !s.adding && !s.rename && s.focus >= s.tiles.len() { s.set_compact(false) }
                     s.rename = false
                     s.settings = false
                     s.adding = false
@@ -360,4 +380,30 @@ test "ICE timeout is distinct from missing signaling" {
     s.tiles.push(Tile {})
     apply_event(mut s, Event {kind:"peerEnd",text:"ice",numbers:[0],labels:[]})
     assert s.tiles[0].ice_failed && s.tiles[0].peer_failed && !s.tiles[0].unanswered
+}
+
+test "immersive mode survives reconnect and only explicit changes persist" {
+    let s = Wall {}
+    apply_event(mut s,Event {kind:"compact",text:"true",numbers:[],labels:[]})
+    for kind in ["online","retry","online","offline","local","stream"] {
+        apply_event(mut s,Event {kind:kind.clone(),text:"",numbers:[],labels:[]})
+        assert s.compact && s.queue.is_empty()
+    }
+    s.set_compact(false)
+    assert !s.compact && s.queue[0].action == "compact" && s.queue[0].value == "false"
+    s.set_compact(true)
+    assert s.queue[1].value == "true"
+}
+
+test "update survives reconnect, blocks double clicks and allows retry" {
+    let s = Wall {}
+    apply_event(mut s,Event {kind:"upgrade",text:"v1.2.3",numbers:[],labels:[]})
+    apply_event(mut s,Event {kind:"online",text:"",numbers:[],labels:[]})
+    s.install()
+    s.install()
+    assert s.installing && s.queue.len() == 1 && s.queue[0].action == "install"
+    apply_event(mut s,Event {kind:"installFailed",text:"retry",numbers:[],labels:[]})
+    assert !s.installing
+    s.install()
+    assert s.queue.len() == 2
 }
