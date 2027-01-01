@@ -69,6 +69,7 @@ if [[ "$target" == linux ]]; then
   exit
 fi
 [[ "$target" == windows ]] || exit 1
+export BLOOD_CPU=x86-64
 # The launcher and the native window both need a PE icon.
 resource=../opsview_icon_windows_amd64.syso
 [[ ! -e "$resource" ]] || { echo "Existing file at $resource" >&2; exit 1; }
@@ -79,6 +80,10 @@ rm -f "$resource"
 trap - EXIT
 if [[ $(go env GOOS) == windows ]]; then
   blood build -o "$dest/opsview-ui.exe"
+  # Ship the app-local Visual C++ runtime from the installed VS redistributables.
+  vs=$("/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | tr -d '\r')
+  crt=$(find "$(cygpath -u "$vs")/VC/Redist/MSVC" -ipath '*/x64/Microsoft.VC*.CRT/vcruntime140.dll' | grep -iv '/onecore/\|/debug_nonredist/\|/spectre/' | sort -V | tail -1)
+  cp "$crt" "$dest/vcruntime140.dll"
   exit
 fi
 
@@ -100,9 +105,9 @@ for src in native/*/{pipe.c,linux/*.c,win/*.c}; do
   [[ -f "$src" ]] || continue
   clang --target=x86_64-w64-windows-gnu --sysroot="$root" -O3 -std=c23 \
     -DWIN32_LEAN_AND_MEAN -DNOMINMAX -DUNICODE -D_UNICODE -DCOBJMACROS \
-    -march=x86-64-v3 -c "$src" -o "obj/$(basename "$src").o"
+    -march=x86-64 -c "$src" -o "obj/$(basename "$src").o"
 done
-printf '%s\n' *.ll | xargs -P 6 -I{} clang -c -O3 -march=x86-64-v3 \
+printf '%s\n' *.ll | xargs -P 6 -I{} clang -c -O3 -march=x86-64 \
   -ffp-contract=off -Wno-override-module --target=x86_64-pc-windows-msvc '{}' -o 'obj/{}.o'
 # GNU ld does not interpret MSVC /alternatename directives. Resolve Blood's
 # runtime defaults and use MinGW's equivalent x64 stack probe.

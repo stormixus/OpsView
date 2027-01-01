@@ -2,7 +2,7 @@
 AppName=OpsView
 AppVersion={#MyAppVersion}
 DefaultDirName={localappdata}\Programs\OpsView
-DefaultGroupName=OpsView
+DisableProgramGroupPage=yes
 OutputDir=build\bin
 OutputBaseFilename=opsview-viewer-amd64-installer
 Compression=lzma2
@@ -18,9 +18,33 @@ RestartApplications=no
 Source: "build\bin\opsview-viewer.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "build\bin\opsview-ui.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "build\bin\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion
+Source: "build\bin\vcruntime140.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+
+[InstallDelete]
+Type: files; Name: "{userprograms}\OpsView\OpsView.lnk"
+Type: dirifempty; Name: "{userprograms}\OpsView"
 
 [Icons]
-Name: "{group}\OpsView"; Filename: "{app}\opsview-viewer.exe"
+Name: "{userprograms}\OpsView"; Filename: "{app}\opsview-viewer.exe"
 
 [Run]
 Filename: "{app}\opsview-viewer.exe"; Description: "OpsView 실행"; Flags: nowait postinstall skipifsilent
+
+[Code]
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Link: String;
+  Shell, Shortcut: Variant;
+begin
+  if CurStep <> ssPostInstall then Exit;
+  Link := ExpandConstant('{userprograms}\opsview-viewer.lnk');
+  if not FileExists(Link) then Exit;
+  try
+    Shell := CreateOleObject('WScript.Shell');
+    Shortcut := Shell.CreateShortcut(Link);
+    if CompareText(Shortcut.TargetPath, ExpandConstant('{app}\opsview-viewer.exe')) = 0 then
+      DeleteFile(Link);
+  except
+    Log(GetExceptionMessage);
+  end;
+end;

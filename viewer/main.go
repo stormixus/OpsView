@@ -74,9 +74,12 @@ func (o *output) brand(ctx context.Context) {
 	o.write(ctx, mediaPacket(253, 0, 0, img.Bounds().Dx(), img.Pix))
 }
 
+var reportStartupError = func(err error) {}
+
 func main() {
 	path, err := os.Executable()
 	if err != nil {
+		reportStartupError(err)
 		log.Fatal(err)
 	}
 	name := "opsview-ui"
@@ -87,17 +90,22 @@ func main() {
 		name += ".exe"
 	}
 	child := exec.Command(filepath.Join(filepath.Dir(path), name))
-	child.Stderr = os.Stderr
+	if runtime.GOOS != "windows" {
+		child.Stderr = os.Stderr
+	}
 	child.Env = append(os.Environ(), "WATCH_PIN=")
 	in, err := child.StdinPipe()
 	if err != nil {
+		reportStartupError(err)
 		log.Fatal(err)
 	}
 	out, err := child.StdoutPipe()
 	if err != nil {
+		reportStartupError(err)
 		log.Fatal(err)
 	}
 	if err = child.Start(); err != nil {
+		reportStartupError(err)
 		log.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -137,6 +145,7 @@ func main() {
 	cancel()
 	in.Close()
 	if err != nil && !errors.Is(err, context.Canceled) {
+		reportStartupError(err)
 		log.Print(err)
 	}
 }
