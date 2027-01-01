@@ -17,10 +17,13 @@ priv fn toolbar(s: Wall, mut v: ui.View<Msg>) {
         if !s.standalone {
         if !s.local { select_button(mut v,"tab","데스크톱",0,s.tab) }
         select_button(mut v,"tab","CCTV",1,s.tab)
-        if !s.local { select_button(mut v,"tab","혼합",2,s.tab) }
+        if !s.local {
+            select_button(mut v,"tab","혼합",2,s.tab)
+            select_button(mut v,"tab","콜라주",3,s.tab)
+        }
         } else { act(mut v,"disconnect","스트림 닫기",false) }
         fill(mut v)
-        if v.width() > 940.0 { ink(mut v,"●   ${short_title(s.host,30)}",0x67d6be,13.0,true) }
+        if v.width() > 1040.0 { ink(mut v,"●   ${short_title(s.host,30)}",0x67d6be,13.0,true) }
         act(mut v,"compact","몰입",false)
         act(mut v,"full","전체 화면",false)
         act(mut v,"settings","설정",false)
@@ -214,10 +217,10 @@ priv fn footer(s: Wall, mut v: ui.View<Msg>) {
 
 priv fn dashboard(s: Wall, mut v: ui.View<Msg>) {
     let width = std.f32.max(1.0,v.width())
-    if s.compact && s.tab == 1 {
+    if s.compact && (s.tab == 1 || s.tab == 3) {
         let height = std.f32.max(1.0,v.height())
         v.stack("wall",ui.Box.fill()) { mut v =>
-            cameras(s,mut v,width,height)
+            if s.tab == 3 { collage(s,mut v,width,height) } else { cameras(s,mut v,width,height) }
             v.row("restore",ui.Box { justify:.End,pad:ui.Insets.all(6.0) }) { mut v =>
                 act(mut v,"compact","복귀",false)
             }
@@ -232,12 +235,90 @@ priv fn dashboard(s: Wall, mut v: ui.View<Msg>) {
         if s.tab != 0 && !s.standalone { choices(s,mut v) }
     }
     let box = ui.Box { h:ui.Sizing.fixed(height),gap:6.0 }
-    if s.tab == 2 && s.vertical {
+    if s.tab == 3 {
+        collage(s,mut v,width,height)
+    } else if s.tab == 2 && s.vertical {
         v.col("workspaceV",box) { mut v => panes(s,mut v,width,height,true) }
     } else {
         v.row("workspace",box) { mut v => panes(s,mut v,width,height,false) }
     }
     footer(s,mut v)
+}
+
+@derive(Copy)
+priv struct Collage {
+    left: u64
+    right: u64
+    bands: u64
+    screen: f32
+}
+
+// All cameras use the same horizontal pixel boundaries, even on partial pages.
+priv fn collage_grid(n: u64, width: f32, height: f32, ratio: f32) -> Collage {
+    let best = Collage { left:2,right:1,bands:0,screen:height }
+    if n < 3 { return best }
+    let loss: f32 = 100.0
+    for left in 1..=std.num.min(6u64,(n-1)/2) {
+        for bands in [2u64,4u64,6u64] {
+            if left*bands >= n { continue }
+            let remaining = n-left*bands
+            for right in 1..=std.num.min(remaining,10u64) {
+                let step = (width+1.0)/(left+right).to_f32()
+                let dw = (step*left.to_f32()).round()-1.0
+                let dh = std.f32.max(1.0,std.f32.min((dw/ratio).round(),(height*0.72).round()))
+                let side = (height+1.0)*right.to_f32()/remaining.to_f32()
+                let band = (height-dh)/bands.to_f32()
+                let ideal = step/1.77778
+                let cost = (1.0-std.f32.min(side,ideal)/std.f32.max(side,ideal))
+                    + (1.0-std.f32.min(side,band)/std.f32.max(side,band))
+                    + (1.0-std.f32.min(dw/width,0.45)/std.f32.max(dw/width,0.45))
+                    + (1.0-std.f32.min(1.0,dh*ratio/dw))*2.0
+                    + (if remaining%right == 0 { 0.0 } else { 0.16 })
+                if cost < loss {
+                    loss = cost
+                    best = Collage { left:left,right:right,bands:bands,screen:dh }
+                }
+            }
+        }
+    }
+    best
+}
+
+priv fn collage(s: Wall, mut v: ui.View<Msg>, width: f32, height: f32) {
+    let n = s.tiles.len()
+    if s.focus < n { cameras(s,mut v,width,height); return }
+    let g = collage_grid(n,width,height,s.desktop.ratio)
+    let cols = g.left+g.right
+    let dw = if n == 0 { width } else { ((width+1.0)*g.left.to_f32()/cols.to_f32()).round()-1.0 }
+    let remaining = n-g.left*g.bands
+    v.row("collage",ui.Box { w:ui.Sizing.fixed(width),h:ui.Sizing.fixed(height),gap:1.0 }) { mut v =>
+        v.col("left",ui.Box { w:ui.Sizing.fixed(dw),gap:1.0 }) { mut v =>
+            for r in 0..=g.bands {
+                if r == g.bands/2 {
+                    v.col("desktop",ui.Box { h:ui.Sizing.fixed(g.screen),align:.Center,justify:.Center }) { mut v =>
+                        picture(mut v,s.desktop,dw,g.screen)
+                    }
+                }
+                if r < g.bands {
+                    let h = span_px(height-g.screen-1.0,g.bands,r)
+                    v.row("band$r",ui.Box { h:ui.Sizing.fixed(h),gap:1.0 }) { mut v =>
+                        for c in 0..g.left { camera(s,mut v,r*g.left+c,span_px(width,cols,c),h) }
+                    }
+                }
+            }
+        }
+        if remaining > 0 {
+            for c in 0..g.right {
+                let w = span_px(width,cols,g.left+c)
+                let rows = columns_in_row(remaining,g.right,c)
+                v.col("side$c",ui.Box { w:ui.Sizing.fixed(w),gap:1.0 }) { mut v =>
+                    for r in 0..rows {
+                        camera(s,mut v,g.left*g.bands+r*g.right+c,w,span_px(height,rows,r))
+                    }
+                }
+            }
+        }
+    }
 }
 
 priv fn panes(s: Wall, mut v: ui.View<Msg>, width: f32, height: f32, vertical: bool) {
@@ -288,4 +369,24 @@ test "uneven rows cover every pixel and every camera exactly once" {
         }
         assert total == n && height == 634.0
     }
+}
+
+test "collage uses shared columns and keeps every channel" {
+    for n in 1..=36 {
+        for w in [641.0f32,1280.0,1921.0,2560.0] {
+            let g = collage_grid(n,w,900.0,1.77778)
+            let cols = g.left+g.right
+            let count = g.left*g.bands
+            let width:f32 = 0.0
+            for c in 0..cols {
+                let tile = span_px(w,cols,c)
+                assert tile >= span_px(w,cols,0)-1.0 && tile <= span_px(w,cols,0)+1.0
+                width += tile+1.0
+                if c >= g.left { count += columns_in_row(n-g.left*g.bands,g.right,c-g.left) }
+            }
+            assert count == n && width == w+1.0 && g.screen > 0.0
+        }
+    }
+    let wall = collage_grid(16,1920.0,1080.0,1.77778)
+    assert wall.left == 3 && wall.right == 2 && wall.bands == 2
 }

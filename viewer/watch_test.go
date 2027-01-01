@@ -176,3 +176,13 @@ func TestSavedRelayStartup(t *testing.T) {
 		}
 	}
 }
+
+func TestViewerCollageTab(t *testing.T) {
+	var out bytes.Buffer
+	v := viewer{output: &output{w: &out}}
+	v.selectView(t.Context(), command{Tab: 3, Count: 16, Mode: 1})
+	if v.view.Tab != 3 || !bytes.Contains(out.Bytes(), []byte(`"numbers":[0,0,16,1,3]`)) {
+		t.Fatal("collage tab lost on grid refresh")
+	}
+	v.stop()
+}

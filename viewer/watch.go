@@ -375,7 +375,7 @@ func (v *viewer) catalog(ctx context.Context) {
 	v.selectView(ctx, v.view)
 }
 func (v *viewer) selectView(parent context.Context, c command) {
-	if c.Count < 1 || c.Count > 36 || c.Page < 0 || c.Page > 65535 || c.Mode < 0 || c.Mode > 2 || c.Tab < 0 || c.Tab > 2 {
+	if c.Count < 1 || c.Count > 36 || c.Page < 0 || c.Page > 65535 || c.Mode < 0 || c.Mode > 2 || c.Tab < 0 || c.Tab > 3 {
 		return
 	}
 	if v.stop != nil {
