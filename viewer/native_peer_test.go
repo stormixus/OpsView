@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pion/rtp"
+	"github.com/pion/rtp/codecs"
 	"github.com/pion/webrtc/v4"
 	"github.com/pion/webrtc/v4/pkg/media"
 )
@@ -168,5 +170,54 @@ func TestNativeRTPFrameAndStall(t *testing.T) {
 	p[1].Store(time.Now().Add(-11 * time.Second).UnixMilli())
 	if w([]byte{128, 96}) == nil || calls != 1 {
 		t.Fatal("stalled decoder should fall back")
+	}
+}
+
+// Feed independent RTP sequence spaces to the installed viewer, including slots
+// beyond the hardware budget. Acknowledgements require a successful image upload.
+func TestNativeSixteenCameras(t *testing.T) {
+	path := os.Getenv("OPSVIEW_TEST_WALL")
+	if path == "" {
+		t.Skip("requires built viewer")
+	}
+	key := testKeyframe(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path)
+	var seen wallProgress
+	cmd.Stdout = &seen
+	cmd.Stderr = os.Stderr
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		in.Close()
+		if err := cmd.Wait(); err != nil {
+			t.Error(err)
+		}
+	}()
+	packetizer := rtp.NewPacketizer(1200, 96, 42, &codecs.H264Payloader{}, rtp.NewFixedSequencer(33), 90000)
+	for frame := 0; frame < 65; frame++ {
+		for _, p := range packetizer.Packetize(key, 3000) {
+			b, err := p.Marshal()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i := 0; i < 16; i++ {
+				if _, err := in.Write(mediaPacket(128, i, 16, i+1, b)); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+	for i := 0; i < 16; i++ {
+		if seen[i].Load() == 0 {
+			t.Errorf("slot %d never displayed", i)
+		}
 	}
 }

@@ -1,0 +1,113 @@
+namespace opswall
+priv shareable extern service Hardware {
+    fn call(op: u32, slot: u32, mut data: [u8]) -> i32 = "ops_video"
+}
+
+@derive(Copy)
+priv struct Budget {
+    limit: u64 = 2
+    fast: u64 = 0
+    slow: u64 = 0
+    reduced: bool = false
+}
+
+// A 30fps camera has 33ms per frame. Expand only after sustained headroom.
+// After overload never promote again until the user changes the grid.
+priv fn observe(mut b: Budget, elapsed: u64, active: u64) {
+    if active == 0 { return }
+    b.fast = if elapsed < 12000000 && active >= b.limit { b.fast+1 } else { 0 }
+    b.slow = if elapsed > 30000000 { b.slow+1 } else { 0 }
+    if b.slow >= 6 && b.limit > 0 {
+        b.limit -= 2
+        b.reduced = true
+        b.slow = 0
+    } else if !b.reduced && b.fast >= 60 { b.limit = 4 }
+}
+
+priv struct Video {
+    cpu: h264.Decoder
+    slot: u32 = 0
+    allowed: bool = false
+    failed: bool = false
+    running: bool = false
+    size: u64 = 0
+    header: Vec<u8> = []
+    annex: Vec<u8> = []
+    nv12: Vec<u8> = []
+}
+
+priv fn video_stop(mut d: Video) needs { Hardware } {
+    if d.running { let _ = Hardware.call(1,d.slot,mut d.annex) }
+    d.running = false
+    d.size = 0
+}
+
+priv fn video_reset(mut d: Video) needs { Hardware } {
+    video_stop(mut d)
+    d.cpu.reset()
+}
+
+priv fn video_width(d: Video) -> u64 { if d.running { d.size >> 16 } else { d.cpu.width() } }
+priv fn video_height(d: Video) -> u64 { if d.running { d.size & 65535 } else { d.cpu.height() } }
+
+// Convert the already reassembled access unit. Enter or leave hardware at an IDR.
+priv fn annex_unit(mut out: Vec<u8>, data: [u8]) -> bool {
+    let at:u64 = 0
+    let idr = false
+    while at+4 <= data.len() {
+        let n = std.bytes.load_u32_be(data,at).to_u64()
+        at += 4
+        if n == 0 || n > data.len()-at { out.clear(); return false }
+        if (data[at] & 31) == 5 { idr = true }
+        append_bytes(mut out,[0u8,0,0,1])
+        append_bytes(mut out,data[at..at+n])
+        at += n
+    }
+    if at != data.len() { out.clear(); return false }
+    idr
+}
+
+priv fn video_decode(mut d: Video, data: [u8]) -> bool needs { Hardware } {
+    if !d.failed && (d.allowed || d.running) {
+        d.annex.clear()
+        if !d.running { append_bytes(mut d.annex,d.header) }
+        let key = annex_unit(mut d.annex,data)
+        if key && !d.allowed { video_stop(mut d) }
+        if d.running || (key && d.allowed) {
+            d.running = true
+            let result = Hardware.call(2,d.slot,mut d.annex)
+            if result >= 0 {
+                if result > 0 { d.size = result.to_u64() }
+                return result > 0
+            }
+            video_stop(mut d)
+            d.cpu.reset()
+            d.failed = true
+        }
+    }
+    d.cpu.decode(data) ?? false
+}
+
+test "Annex B keeps parameter sets and rejects truncated units" {
+    let out:Vec<u8> = []
+    assert annex_unit(mut out,[0,0,0,2,103,1,0,0,0,2,101,2])
+    assert out == [0u8,0,0,1,103,1,0,0,0,1,101,2]
+    assert !annex_unit(mut out,[0,0,0,3,101])
+    assert out.is_empty()
+}
+
+
+test "GPU budget starts at two, requires sustained headroom and never takes all sixteen" {
+    let b = Budget {}
+    assert b.limit == 2
+    for _ in 0..59 { observe(mut b,2000000,2) }
+    assert b.limit == 2
+    observe(mut b,2000000,2)
+    assert b.limit == 4
+    for _ in 0..240 { observe(mut b,2000000,4) }
+    assert b.limit == 4
+    for _ in 0..6 { observe(mut b,35000000,4) }
+    assert b.limit == 2
+    for _ in 0..120 { observe(mut b,2000000,2) }
+    assert b.limit == 2
+}

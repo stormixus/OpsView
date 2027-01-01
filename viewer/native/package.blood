@@ -3,9 +3,9 @@ Package {
     windows: Windows { icon: "opsview.ico", product: "OpsView", description: "OpsView Native Viewer" }
     entry: "opswall.main"
     src: "."
-    caps: []
+    caps: [.Scheduler]
     ffi: Ffi {
-        symbols: ["ops_read", "ops_decoded", "ops_send"]
+        symbols: ["ops_read", "ops_decoded", "ops_send", "ops_video"]
         common: Link { c_sources: ["pipe.c"] }
         windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
     }

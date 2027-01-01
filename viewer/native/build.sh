@@ -82,10 +82,14 @@ if [[ $(go env GOOS) == windows ]]; then
   blood build -o "$dest/opsview-ui.exe"
   # Ship the app-local Visual C++ runtime from the installed VS redistributables.
   vs=$("/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | tr -d '\r')
+  MSYS2_ARG_CONV_EXCL="*" cmd.exe /d /c build-video.cmd "$vs" "$(cygpath -aw "$dest")"
   crt=$(find "$(cygpath -u "$vs")/VC/Redist/MSVC" -ipath '*/x64/Microsoft.VC*.CRT/vcruntime140.dll' | grep -iv '/onecore/\|/debug_nonredist/\|/spectre/' | sort -V | tail -1)
   cp "$crt" "$dest/vcruntime140.dll"
   exit
 fi
+
+x86_64-w64-mingw32-g++ -std=c++17 -O2 -shared -static -s video_win.cpp -o "$dest/opsview-video.dll" \
+  -ld3d11 -ldxgi -lole32 -lmfplat -lmfuuid -lwmcodecdspuuid -ldxguid -luuid
 
 # Blood emits Windows LLVM IR together with the matching Win32/D3D12 UI C sources.
 dest=$(cd "$dest" && pwd)

@@ -75,11 +75,11 @@ priv fn camera(s: Wall, mut v: ui.View<Msg>, i: u64, w: f32, h: f32) {
             let badge = ui.Box { w:.Hug,h:ui.Sizing.fixed(21.0),pad:ui.Insets.xy(6.0,0.0),gap:5.0,align:.Center,style:pill }
             v.col("overlay",ui.Box { h:.Fill,justify:.End,pad:ui.Insets.all(5.0) }) { mut v =>
                 v.row("caption",ui.Box { align:.Center }) { mut v =>
-                    v.row("name",ui.Box { max_w:w-(if w >= 260.0 { 105.0 } else if w >= 120.0 { 60.0 } else { 10.0 }),..badge }) { mut v =>
+                    v.row("name",ui.Box { max_w:w-(if w >= 210.0 { 139.0 } else if w >= 165.0 { 93.0 } else if w >= 120.0 { 60.0 } else { 10.0 }),..badge }) { mut v =>
                         ink(mut v,"CH ${t.channel}",0xffffff,11.0,true)
                         if s.detect && t.motion { ink(mut v,"●",0xffab5c,11.0,true) }
                         if w >= 145.0 && i < s.channels.len() {
-                            let room = w - (if w >= 260.0 { 158.0 } else { 118.0 })
+                            let room = w - (if w >= 210.0 { 192.0 } else if w >= 165.0 { 151.0 } else { 118.0 })
                             let name = s.channels[i]
                             let font = ui.Font { size_pt:11.0,face:ui.FACE_REGULAR,explicit_face:true }
                             if v.measure_text(name,font) <= room { ink(mut v,name,0xf0f4fa,11.0,false) }
@@ -89,7 +89,8 @@ priv fn camera(s: Wall, mut v: ui.View<Msg>, i: u64, w: f32, h: f32) {
                     fill(mut v)
                     if w >= 120.0 && t.last > 0 {
                         v.row("stats",badge) { mut v =>
-                            if w >= 260.0 && t.fps > 0 { ink(mut v,"${t.fps} fps",0xe2eaf5,10.0,false) }
+                            if w >= 210.0 && t.fps > 0 { ink(mut v,"${t.fps} fps",0xe2eaf5,10.0,false) }
+                            if w >= 165.0 { ink(mut v,if t.gpu { "GPU" } else { "CPU" },0x9fc6fc,10.0,true) }
                             ink(mut v,transport,0x65f2ce,10.0,true)
                         }
                     }

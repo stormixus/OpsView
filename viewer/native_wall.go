@@ -157,3 +157,11 @@ func (p *wallProgress) rtpWriter(slot int, channels []int, write func([]byte) er
 		return write(frame[:8+len(packet)])
 	}
 }
+
+// Bound TCP head-of-line blocking to four cameras on a lossy WAN link.
+func startGrid(ctx context.Context, endpoint string, dvr int64, channels []int, write func([]byte) error) {
+	const group = 4
+	for i := 0; i < len(channels); i += group {
+		go followGrid(ctx, endpoint, dvr, channels, i, min(i+group, len(channels)), write)
+	}
+}

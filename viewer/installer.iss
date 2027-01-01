@@ -17,6 +17,7 @@ RestartApplications=no
 [Files]
 Source: "build\bin\opsview-viewer.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "build\bin\opsview-ui.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "build\bin\opsview-video.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "build\bin\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "build\bin\vcruntime140.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 

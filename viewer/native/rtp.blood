@@ -98,29 +98,29 @@ priv struct Stream {
 
 priv fn sequence(p: [u8]) -> u64 { std.bytes.load_u16_be(p,2).to_u64() }
 
-priv fn Stream.consume(mut s: Stream, mut d: h264.Decoder, p: [u8]) -> bool {
+priv fn Stream.consume(mut s: Stream, mut d: Video, p: [u8]) -> bool needs { Hardware } {
     s.next = (sequence(p)+1) & 65535
     let stamp = std.bytes.load_u32_be(p,4)
     if stamp != s.unit.stamp {
-        if s.unit.bytes.len() != 0 { d.reset() }
+        if s.unit.bytes.len() != 0 { video_reset(mut d) }
         s.unit.clear()
         s.unit.stamp = stamp
     }
     if s.unit.damaged { return false }
     if !s.unit.packet(p) {
         s.unit.damaged = true
-        d.reset()
+        video_reset(mut d)
         return false
     }
     if (p[1] & 128) == 0 { return false }
-    let ready = d.decode(s.unit.bytes) ?? false
+    let ready = video_decode(mut d,s.unit.bytes)
     s.unit.clear()
     ready
 }
 
 // At most 31 out-of-order packets per camera. Old or duplicate sequence
 // numbers are ignored. After loss, flush partial data and wait for recovery.
-priv fn receive_rtp(mut s: Stream, mut d: h264.Decoder, p: [u8]) -> bool {
+priv fn receive_rtp(mut s: Stream, mut d: Video, p: [u8]) -> bool needs { Hardware } {
     if p.len() < 12 || p.len() > 2048 || (p[0] >> 6) != 2 { return false }
     let src = std.bytes.load_u32_be(p,8)
     let seq = sequence(p)
@@ -128,7 +128,7 @@ priv fn receive_rtp(mut s: Stream, mut d: h264.Decoder, p: [u8]) -> bool {
         s.source = src
         s.next = seq
         s.unit.clear()
-        d.reset()
+        video_reset(mut d)
         s.pending.clear()
         for _ in 0..32 { s.pending.push([]) }
     }
@@ -140,7 +140,7 @@ priv fn receive_rtp(mut s: Stream, mut d: h264.Decoder, p: [u8]) -> bool {
         s.unit.stamp = std.bytes.load_u32_be(p,4)
         s.unit.damaged = true
         s.next = (seq+1) & 65535
-        d.reset()
+        video_reset(mut d)
         return false
     }
     if ahead != 0 {
@@ -154,7 +154,7 @@ priv fn receive_rtp(mut s: Stream, mut d: h264.Decoder, p: [u8]) -> bool {
         let saved = s.pending[ix].clone()
         s.pending[ix].clear()
         let complete = s.consume(mut d,saved)
-        ready = complete || (ready && d.width() != 0)
+        ready = complete || (ready && video_width(d) != 0)
     }
     ready
 }
@@ -193,13 +193,15 @@ test "RTP headers exclude CSRC, extension and padding" {
 
 test "reordered FU-A, wraparound, duplicate, and loss" {
     let s = Stream {}
-    let d = h264.Decoder.new()
-    assert !receive_rtp(mut s,mut d,[128,96,255,255,0,0,0,1,0,0,0,1,124,133,1])
-    assert !receive_rtp(mut s,mut d,[128,96,0,1,0,0,0,1,0,0,0,1,124,69,3])
-    assert !receive_rtp(mut s,mut d,[128,96,0,0,0,0,0,1,0,0,0,1,124,5,2])
-    assert !receive_rtp(mut s,mut d,[128,96,0,0,0,0,0,1,0,0,0,1,124,5,2])
-    let expected: Vec<u8> = [0,0,0,4,101,1,2,3]
-    assert s.unit.bytes == expected && s.next == 2
-    assert !receive_rtp(mut s,mut d,[128,224,0,40,0,0,0,1,0,0,0,1,101,7])
-    assert s.unit.damaged && s.unit.bytes.len() == 0
+    provide { Hardware } {
+        let d = Video { cpu:h264.Decoder.new() }
+        assert !receive_rtp(mut s,mut d,[128,96,255,255,0,0,0,1,0,0,0,1,124,133,1])
+        assert !receive_rtp(mut s,mut d,[128,96,0,1,0,0,0,1,0,0,0,1,124,69,3])
+        assert !receive_rtp(mut s,mut d,[128,96,0,0,0,0,0,1,0,0,0,1,124,5,2])
+        assert !receive_rtp(mut s,mut d,[128,96,0,0,0,0,0,1,0,0,0,1,124,5,2])
+        let expected: Vec<u8> = [0,0,0,4,101,1,2,3]
+        assert s.unit.bytes == expected && s.next == 2
+        assert !receive_rtp(mut s,mut d,[128,224,0,40,0,0,0,1,0,0,0,1,101,7])
+        assert s.unit.damaged && s.unit.bytes.len() == 0
+    }
 }

@@ -144,3 +144,44 @@ func TestNativeGridRetriesOnlySilentSlot(t *testing.T) {
 	defer cancel()
 	readGrid(ctx, "ws"+strings.TrimPrefix(srv.URL, "http"), 2, []int{7, 9}, 0, 2, func([]byte) error { return nil })
 }
+
+func TestNativeGridStalledGroup(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u := websocket.Upgrader{}
+		ws, err := u.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer ws.Close()
+		var req struct{ Slot int }
+		if ws.ReadJSON(&req) != nil {
+			return
+		}
+		if req.Slot == 1 {
+			<-ctx.Done()
+			return
+		}
+		ws.WriteMessage(websocket.BinaryMessage, []byte{0, byte(req.Slot), 1})
+		<-ctx.Done()
+	}))
+	defer srv.Close()
+	defer cancel()
+	got := make(chan byte, 4)
+	startGrid(ctx, "ws"+strings.TrimPrefix(srv.URL, "http"), 1, []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}, func(frame []byte) error {
+		select {
+		case got <- frame[0]:
+		case <-ctx.Done():
+		}
+		return nil
+	})
+	seen := map[byte]bool{}
+	for !seen[4] || !seen[8] {
+		select {
+		case slot := <-got:
+			seen[slot] = true
+		case <-ctx.Done():
+			t.Fatal("healthy channels blocked", seen)
+		}
+	}
+}

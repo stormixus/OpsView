@@ -12,23 +12,26 @@ priv fn shell(_s: Wall, mut sh: ui.app.Shell<u8, Msg>) {
 
 priv fn color(x: i32) -> u8 { std.num.clamp(x / 256, 0, 255).to_u8() }
 
-priv fn pixels(d: h264.Decoder, step: u64, mut out: Vec<u8>) {
-    let w = d.width()/step
-    let h = d.height()/step
+priv fn pixels(d: Video, step: u64, mut out: Vec<u8>) {
+    let w = video_width(d)/step
+    let h = video_height(d)/step
     if out.len() < w*h*4 { out = Vec.filled(w*h*4, 255) }
-    let y = d.y()
-    let u = d.u()
-    let v = d.v()
+    let y = if d.running { d.nv12[0..video_width(d)*video_height(d)] } else { d.cpu.y() }
+    let stride = if d.running { video_width(d) } else { d.cpu.y_stride() }
+    let chroma = if d.running { stride/2 } else { d.cpu.chroma_stride() }
+    let offset = y.len()
+    let u = d.cpu.u()
+    let v = d.cpu.v()
     for j in 0..h {
         for i in 0..w {
-            let pos = j*step*d.y_stride()+i*step
+            let pos = j*step*stride+i*step
             let luma = if step == 1 { y[pos].to_i32() } else {
-                (y[pos].to_i32()+y[pos+1].to_i32()+y[pos+d.y_stride()].to_i32()+y[pos+d.y_stride()+1].to_i32()+2)/4
+                (y[pos].to_i32()+y[pos+1].to_i32()+y[pos+stride].to_i32()+y[pos+stride+1].to_i32()+2)/4
             }
             let a = 298 * (luma-16)
-            let k = (j*step/2)*d.chroma_stride()+i*step/2
-            let b = u[k].to_i32()-128
-            let c = v[k].to_i32()-128
+            let k = (j*step/2)*chroma+i*step/2
+            let b = (if d.running { d.nv12[offset+k*2] } else { u[k] }).to_i32()-128
+            let c = (if d.running { d.nv12[offset+k*2+1] } else { v[k] }).to_i32()-128
             let at = (j*w+i)*4
             out[at] = color(a+459*c)
             out[at+1] = color(a-55*b-136*c)
@@ -37,11 +40,11 @@ priv fn pixels(d: h264.Decoder, step: u64, mut out: Vec<u8>) {
     }
 }
 
-priv fn feed(mut d: h264.Decoder, packet: [u8]) -> bool {
+priv fn feed(mut d: Video, packet: [u8]) -> bool needs { Hardware } {
     let span = sample(packet)
     if span != 0 {
         let i = span >> 32
-        return d.decode(packet[i..i+(span & 0xffffffff)]) ?? false
+        return video_decode(mut d,packet[i..i+(span & 0xffffffff)])
     }
     let cfg = config(packet)
     let off = cfg >> 32
@@ -50,24 +53,81 @@ priv fn feed(mut d: h264.Decoder, packet: [u8]) -> bool {
     if lens != 0 {
         let a = (lens >> 16).to_u64()
         let b = (lens & 65535).to_u64()
-        if (try d.configure(data[8..8+a], data[11+a..11+a+b])).is_err() { return false }
+        video_stop(mut d)
+        d.header.clear()
+        append_bytes(mut d.header,[0u8,0,0,1])
+        append_bytes(mut d.header,data[8..8+a])
+        append_bytes(mut d.header,[0u8,0,0,1])
+        append_bytes(mut d.header,data[11+a..11+a+b])
+        if (try d.cpu.configure(data[8..8+a], data[11+a..11+a+b])).is_err() { return false }
     }
     false
 }
 
+priv struct CameraJob {
+    decoder: Video
+    stream: Stream = Stream {}
+    packets: Vec<u8> = []
+    rgba: Vec<u8> = []
+    frames: u32 = 0
+    step: u64 = 1
+    hidden: bool = false
+}
+
+// Preserve reference frames in packet order. Convert only the newest picture per UI turn.
+priv fn decode_camera(mut job: CameraJob) needs { Hardware } {
+    job.frames = 0
+    let at:u64 = 0
+    while at < job.packets.len() {
+        let source = job.packets[at] >> 6
+        let end = at+8+std.bytes.load_u32_be(job.packets,at+2).to_u64()
+        let packet = job.packets[at+8..end]
+        let ready = if source >= 2 {
+            receive_rtp(mut job.stream,mut job.decoder,packet)
+        } else if source == 1 {
+            video_decode(mut job.decoder,packet)
+        } else { feed(mut job.decoder,packet) }
+        if ready { job.frames += 1 }
+        at = end
+    }
+    job.packets.clear()
+    if video_width(job.decoder) == 0 || video_height(job.decoder) == 0 { job.frames = 0 }
+    if job.frames > 0 && job.decoder.running {
+        let size = video_width(job.decoder)*video_height(job.decoder)
+        job.decoder.nv12.resize_u8(size+size/2,0)
+        if Hardware.call(3,job.decoder.slot,mut job.decoder.nv12) != 1 {
+            video_reset(mut job.decoder)
+            job.decoder.failed = true
+            job.frames = 0
+        }
+    }
+    if job.frames > 0 && !job.hidden {
+        if video_width(job.decoder) < 900 || video_height(job.decoder) < 2 { job.step = 1 }
+        pixels(job.decoder,job.step,mut job.rgba)
+    }
+}
+
+priv fn decode_batch(mut jobs: [CameraJob]) needs { std.tasks.Tasks, Hardware } {
+    std.tasks.par_for_chunks_mut(mut jobs,1) { _, mut chunk =>
+        decode_camera(mut chunk[0])
+    }
+}
+
 pub fn main() -> u8 {
-    provide { ui.WindowHost, Pipe } {
+    provide { ui.WindowHost, Pipe, Hardware, std.tasks.PoolTasks } {
         let runner = ui.app.Runner.open<u8, Msg>()
         defer runner.close()
         runner.set_idle_wait_ms(4)
-        let decoders: Vec<h264.Decoder> = []
-        let streams: Vec<Stream> = []
+        let empty: Vec<u8> = []
+        let hardware = Hardware.call(0,0,mut empty) == 1
+        defer { let _ = Hardware.call(4,0,mut empty) }
+        let budget = Budget {}
+        let jobs: Vec<CameraJob> = []
         let detectors: Vec<vision.Motion> = []
         let result = vision.motion_result()
         let s = Wall {}
         let tick: u64 = 0
         let buf: Vec<u8> = Vec.filled(35389448, 0)
-        let rgba: Vec<u8> = []
         let have: u64 = 0
         let want: u64 = 8
         while runner.next(mut s, shell, draw, on) {
@@ -96,6 +156,7 @@ pub fn main() -> u8 {
                     runner.invalidate(1)
                 }
             }
+            let queued:u64 = 0
             for _ in 0..512 {
                 if runner.now_ns() > now+12000000 { break }
                 let n = Pipe.read(mut buf[have..want])
@@ -127,8 +188,10 @@ pub fn main() -> u8 {
                                 runner.restore_slot(0, move slot)
                             }
                             s.tiles.clear()
-                            decoders.clear()
-                            streams.clear()
+                            for j in 0..jobs.len() { video_stop(mut jobs[j].decoder) }
+                            budget = Budget {}
+                            jobs.clear()
+                            queued = 0
                             detectors.clear()
                         }
                         apply_event(mut s,e)
@@ -163,42 +226,52 @@ pub fn main() -> u8 {
                 let i = (buf[0] & 63).to_u64()
                 if i >= buf[1].to_u64() || buf[1] > 36 { return 1 }
                 let source = buf[0] >> 6
-                while decoders.len() < buf[1].to_u64() {
-                    decoders.push(h264.Decoder.new())
-                    streams.push(Stream {})
+                while jobs.len() < buf[1].to_u64() {
+                    jobs.push(CameraJob { decoder:Video { cpu:h264.Decoder.new(),slot:jobs.len().to_u32() } })
                     detectors.push(vision.Motion.new(vision.motion_defaults()))
-                    if s.tiles.len() < decoders.len() { s.tiles.push(Tile {}) }
+                    if s.tiles.len() < jobs.len() { s.tiles.push(Tile {}) }
                 }
                 s.tiles[i].channel = std.bytes.load_u16_be(buf,6).to_u64()
                 if source != s.tiles[i].source {
-                    decoders[i].reset()
-                    streams[i] = Stream {}
+                    video_reset(mut jobs[i].decoder)
+                    jobs[i].decoder.header.clear()
+                    jobs[i].stream = Stream {}
+                    jobs[i].packets.clear()
                     s.tiles[i].last = 0
                     s.tiles[i].source = source
                     runner.invalidate(1)
                 }
-                let ready = if source >= 2 {
-                    receive_rtp(mut streams[i], mut decoders[i], buf[8..end])
-                } else if source == 1 {
-                    decoders[i].decode(buf[8..end]) ?? false
-                } else { feed(mut decoders[i], buf[8..end]) }
-                if ready {
-                    s.tiles[i].frames += 1
+                append_bytes(mut jobs[i].packets,buf[0..end])
+                queued += end
+                if queued >= 4194304 { break }
+            }
+            if queued == 0 { continue }
+            for i in 0..jobs.len() {
+                jobs[i].decoder.allowed = hardware && i < budget.limit
+                jobs[i].hidden = (s.settings || s.adding || s.rename || (s.focus < s.tiles.len() && s.focus != i)) && now < s.tiles[i].last+1000000000
+                jobs[i].step = upload_step(s,i,video_width(jobs[i].decoder),video_height(jobs[i].decoder))
+            }
+            let started = runner.now_ns()
+            decode_batch(mut jobs)
+            let active:u64 = 0
+            for i in 0..jobs.len() {
+                s.tiles[i].gpu = jobs[i].decoder.running && jobs[i].decoder.size != 0
+                if s.tiles[i].gpu && jobs[i].frames > 0 { active += 1 }
+            }
+            observe(mut budget,runner.now_ns()-started,active)
+            for i in 0..jobs.len() {
+                if jobs[i].frames > 0 {
+                    s.tiles[i].frames += jobs[i].frames
                     if s.detect && now >= s.tiles[i].checked+125000000 {
                         s.tiles[i].checked = now
-                        s.tiles[i].motion = moving(mut detectors[i],mut result,decoders[i],now,s.tiles[i].roi)
+                        s.tiles[i].motion = moving(mut detectors[i],mut result,jobs[i].decoder,now,s.tiles[i].roi)
                     }
-                    // Keep inter-frame state hot but only refresh hidden images once per second.
-                    if (s.settings || s.adding || s.rename || (s.focus < s.tiles.len() && s.focus != i)) && now < s.tiles[i].last+1000000000 { continue }
-                    // A 2x2 luma box shares one native 4:2:0 chroma sample.
-                    // Keep every decoded frame and restore full resolution on focus.
-                    let step = upload_step(s,i,decoders[i].width(),decoders[i].height())
-                    let w = decoders[i].width()/step
-                    let h = decoders[i].height()/step
-                    pixels(decoders[i],step,mut rgba)
+                    if jobs[i].hidden { continue }
+                    let w = video_width(jobs[i].decoder)/jobs[i].step
+                    let h = video_height(jobs[i].decoder)/jobs[i].step
                     if runner.take_slot(0) is .Some(slot) {
-                        s.tiles[i].image = slot.sh.replace_image(s.tiles[i].image, rgba[0..w*h*4], w, h)
-                        if source == 2 && !s.tiles[i].image.is_none() && (s.tiles[i].reported == 0 || now >= s.tiles[i].reported + 1000000000) {
+                        s.tiles[i].image = slot.sh.replace_image(s.tiles[i].image, jobs[i].rgba[0..w*h*4], w, h)
+                        if s.tiles[i].source == 2 && !s.tiles[i].image.is_none() && (s.tiles[i].reported == 0 || now >= s.tiles[i].reported + 1000000000) {
                             Pipe.decoded(i.to_u32())
                             s.tiles[i].reported = now
                         }
@@ -214,8 +287,10 @@ pub fn main() -> u8 {
     }
 }
 
-priv fn moving(mut detector: vision.Motion, mut result: vision.MotionResult, d: h264.Decoder, now: u64, roi: u64) -> bool {
-    if (try vision.update(mut detector,d.y(),d.width(),d.height(),d.y_stride(),(now/1000).to_i64(),mut result)).is_err() { return false }
+priv fn moving(mut detector: vision.Motion, mut result: vision.MotionResult, d: Video, now: u64, roi: u64) -> bool {
+    let stride = if d.running { video_width(d) } else { d.cpu.y_stride() }
+    let y = if d.running { d.nv12[0..video_width(d)*video_height(d)] } else { d.cpu.y() }
+    if (try vision.update(mut detector,y,video_width(d),video_height(d),stride,(now/1000).to_i64(),mut result)).is_err() { return false }
     for r in result.regions {
         if roi == 0 || (roi == 1 && r.x < 0.5) || (roi == 2 && r.x+r.w > 0.5) || (roi == 3 && r.y < 0.5) || (roi == 4 && r.y+r.h > 0.5) { return true }
     }
@@ -244,4 +319,33 @@ test "mixed view scales camera uploads with the CCTV pane and restores focus" {
     s.width = 3840.0
     s.height = 2160.0
     assert upload_step(s,0,960,480) == 1
+}
+
+test "each camera drains its own packets and clears stale output" {
+    provide { Hardware, std.tasks.PoolTasks } {
+        let jobs: Vec<CameraJob> = []
+        for _ in 0..4 {
+            jobs.push(CameraJob { decoder:Video { cpu:h264.Decoder.new(),slot:jobs.len().to_u32() },frames:1 })
+        }
+        append_bytes(mut jobs[1].packets,[0u8,4,0,0,0,1,0,1,0])
+        decode_batch(mut jobs)
+        for job in jobs { assert job.frames == 0 && job.packets.is_empty() }
+    }
+}
+
+test "NV12 uses interleaved chroma and preserves the 2x2 preview" {
+    let d = Video { cpu:h264.Decoder.new(),running:true,size:131074,nv12:[16,235,16,235,128,128] }
+    let result: Vec<u8> = []
+    pixels(d,1,mut result)
+    assert result[0] == 0 && result[4] >= 254 && result[7] == 255
+    pixels(d,2,mut result)
+    assert result[0] == 128 && result[1] == 128 && result[2] == 128
+}
+
+test "a missing platform decoder disables the hardware path for this channel" {
+    provide { Hardware } {
+        let d = Video { cpu:h264.Decoder.new(),allowed:true,slot:35 }
+        let _ = video_decode(mut d,[0,0,0,2,101,1])
+        assert d.failed && !d.running && d.size == 0
+    }
 }

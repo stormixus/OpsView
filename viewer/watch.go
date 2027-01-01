@@ -470,9 +470,7 @@ func (v *viewer) selectView(parent context.Context, c command) {
 			}()
 		}
 	}
-	for i := 0; i < len(channels); i += 16 {
-		go followGrid(ctx, endpoint, c.DVR, channels, i, min(i+16, len(channels)), preview)
-	}
+	startGrid(ctx, endpoint, c.DVR, channels, preview)
 	if c.Mode == 0 {
 		v.startPeers()
 	}

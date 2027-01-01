@@ -49,3 +49,26 @@ void ops_send(const uint8_t *p, uint64_t len) {
         len -= n;
     }
 }
+
+// The UI thread loads/unloads outside worker batches. Workers own disjoint slots.
+#ifdef _WIN32
+static HMODULE video_module;
+static int (*video_call)(unsigned, unsigned, uint8_t *, size_t);
+#endif
+int32_t ops_video(unsigned op, unsigned slot, uint8_t *data, size_t len) {
+#ifdef _WIN32
+    if (op == 0 && !video_module) {
+        video_module = LoadLibraryExW(L"opsview-video.dll", NULL, LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (video_module) video_call = (void *)GetProcAddress(video_module, "ops_video_win");
+    }
+    int result = video_call ? video_call(op, slot, data, len) : -1;
+    if (op == 4 && video_module) {
+        video_call = NULL;
+        FreeLibrary(video_module);
+        video_module = NULL;
+    }
+    return result;
+#else
+    return -1;
+#endif
+}

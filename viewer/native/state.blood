@@ -47,6 +47,7 @@ priv struct Tile {
     checked: u64 = 0
     frames: u32 = 0
     fps: u32 = 0
+    gpu: bool = false
 }
 
 priv struct Wall {
