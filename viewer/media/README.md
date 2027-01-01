@@ -8,7 +8,11 @@
 
 - 주소 예시로 `wss://relay.example.com` 또는 `ws://127.0.0.1:8080`을 입력한다.
   외부망에서는 wss를 사용한다. 연결에 성공하면 마지막 주소를 `~/.opsview/relay-url`에
-  저장한다. 릴레이 PIN은 파일에 저장하지 않는다.
+  저장한다. Blood Store는 릴레이 한 곳의 주소와 PIN을 macOS 키체인 또는 Windows 자격 증명 관리자에 보관한다.
+- 기존 Wails 뷰어의 저장 정보가 있으면 같은 주소에서 ‘저장된 PIN으로 연결’을 누른다.
+  인증 성공 후에만 이 기기의 Blood Store로 복사한다. 기존 뷰어의 데이터는 변경하지 않는다.
+  새 PIN은 ‘PIN 저장’을 켜고 연결해야 저장된다. ‘저장 해제’를 두 번 누르면 저장한 PIN을 지우고
+  구버전에서 다시 가져오지 않는다. 기기 간 동기화는 하지 않는다.
 - 기존 `~/.opsview/cctv.db`는 로컬 DVR 모드에서 사용한다. DVR 추가 시 이름, 호스트와
   포트, 사용자, 비밀번호, 프로토콜을 입력한다. 네이티브 카메라 디코더는 H.264 전용이다.
 - 초기 연결에는 WS를 사용한다. 상단의 WebRTC, WS, HLS는 요청한 방식이고 타일 위의 표시는 현재 재생 방식이다.
@@ -56,7 +60,10 @@ OPSVIEW_TEST_WALL="$PWD/build/bin/opsview-viewer.app/Contents/MacOS/OpsView.app/
 ~~~
 
 맥에서 Windows x64로 교차 빌드할 때는 Clang과 MinGW-w64를 설치하고
-`bash native/build.sh windows`를 실행한다. 로컬 맥 앱은 임시 서명을 사용한다.
+`bash native/build.sh windows`를 실행한다. 로컬 맥 빌드는 설치된 /Applications/opsview-viewer.app과 일치하는
+Developer ID가 키체인에 있으면 그 인증서로 호스트와 Blood UI를 서명한다.
+`OPSVIEW_SIGN_IDENTITY`로 인증서를 지정할 수 있다. 인증서가 없거나 `-`를 지정하면
+임시 서명을 사용한다. 임시 서명에서는 macOS가 WebRTC UDP 통신을 차단할 수 있다.
 `media/wasm`은 독립적인 코덱 회귀 테스트용이다. 데스크톱 앱에 포함되지 않는다.
 `node --test media/*.test.cjs`로 실행한다.
 

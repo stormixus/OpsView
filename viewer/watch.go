@@ -48,6 +48,7 @@ type viewer struct {
 	relay      *url.URL
 	stop       context.CancelFunc
 	startPeers func()
+	onReady    func()
 }
 
 func runViewer(ctx context.Context, cmds <-chan command, o *output) {
@@ -59,6 +60,17 @@ func runViewer(ctx context.Context, cmds <-chan command, o *output) {
 	endpoint := strings.TrimSpace(string(b))
 	if os.Getenv("WATCH_URL") != "" {
 		endpoint = os.Getenv("WATCH_URL")
+	} else {
+		saved, err := loadLogin()
+		if err != nil {
+			o.status(ctx, "notice", "저장된 PIN을 읽을 수 없습니다")
+		}
+		if endpoint == "" || saved.matches(endpoint) {
+			endpoint = saved.Address
+		}
+		if saved.PIN != "" {
+			o.status(ctx, "savedRelay", saved.Address)
+		}
 	}
 	if endpoint == "" {
 		endpoint = "ws://127.0.0.1:8080"
@@ -94,6 +106,16 @@ func runViewer(ctx context.Context, cmds <-chan command, o *output) {
 			return
 		}
 		v.relay = u
+		if c.Action == "remember" {
+			record := savedLogin{c.Value, c.Secret}
+			v.onReady = func() {
+				if err := record.save(); err != nil {
+					o.status(session, "notice", "접속 성공 · PIN 저장 실패")
+					return
+				}
+				o.status(session, "savedRelay", record.Address)
+			}
+		}
 		go v.remoteSession(session, controls, c.Secret, path)
 	}
 	if pin := os.Getenv("WATCH_PIN"); pin != "" && os.Getenv("WATCH_URL") != "" {
@@ -105,7 +127,25 @@ func runViewer(ctx context.Context, cmds <-chan command, o *output) {
 			return
 		case c := <-cmds:
 			switch c.Action {
-			case "connect", "local", "stream":
+			case "forget":
+				if err := (savedLogin{}).save(); err != nil {
+					o.status(ctx, "notice", "PIN 저장 해제 실패")
+					continue
+				}
+				o.status(ctx, "savedRelay", "")
+				o.status(ctx, "notice", "Blood Store에서 PIN을 지웠습니다")
+			case "saved":
+				saved, err := loadLogin()
+				if err != nil {
+					o.status(ctx, "error", "저장된 PIN을 읽을 수 없습니다")
+					continue
+				}
+				if !saved.matches(c.Value) {
+					o.status(ctx, "error", "저장된 PIN의 서버 주소가 다릅니다")
+					continue
+				}
+				start(command{Action: "remember", Value: saved.Address, Secret: saved.PIN})
+			case "remember", "connect", "local", "stream":
 				start(c)
 			case "disconnect":
 				if cancel != nil {
@@ -280,6 +320,10 @@ func (v *viewer) watch(parent context.Context, controls <-chan command, pin, pat
 				ready = true
 				os.WriteFile(path, []byte(v.relay.String()), 0600)
 				v.status(ctx, "online", v.relay.Host)
+				if v.onReady != nil && ctx.Err() == nil {
+					v.onReady()
+					v.onReady = nil
+				}
 			case proto.MsgSurvConfig:
 				var cfg proto.SurvConfig
 				if json.Unmarshal(b, &cfg) == nil {
@@ -412,6 +456,8 @@ func (v *viewer) selectView(parent context.Context, c command) {
 				reason := "failed"
 				if errors.Is(err, errNoAnswer) {
 					reason = "unanswered"
+				} else if errors.Is(err, errICE) {
+					reason = "ice"
 				}
 				v.event(ctx, "peerEnd", reason, []int{i}, nil)
 				if slot.taken {

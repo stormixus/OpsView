@@ -1,9 +1,9 @@
-name: Release
+name: Viewer preflight
 
 on:
   push:
     tags:
-      - "viewer-v0.18.6*"
+      - "viewer-check-0.18.7*"
 
 permissions:
   contents: read
@@ -21,6 +21,10 @@ jobs:
             goos: windows
             goarch: amd64
             artifact: opsview-viewer-windows-amd64
+          - os: macos-latest
+            goos: darwin
+            goarch: arm64
+            artifact: opsview-viewer-darwin-arm64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -30,6 +34,11 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: viewer/go.sum
 
+      - name: Test Blood Store and WebRTC
+        shell: bash
+        run: |
+          go vet ./viewer/...
+          go test -count=1 -v -run 'Test(SavedRelay|Legacy|WindowsCredential|Native|RejectedPIN|WatchEndpoint|VerifyUpdateSignature)' ./viewer/...
       - name: Install Blood
         shell: bash
         run: bash viewer/native/install-ci.sh ${{ matrix.goos }}
@@ -37,11 +46,11 @@ jobs:
         shell: bash
         run: |
           cd viewer
-          export VERSION="v0.18.6"
+          export VERSION="v0.18.7"
           if [[ "$RUNNER_OS" == macOS ]]; then
             for plist in native/Info.plist native/UI.plist; do
-              plutil -replace CFBundleVersion -string 0.18.6 "$plist"
-              plutil -insert CFBundleShortVersionString -string 0.18.6 "$plist"
+              plutil -replace CFBundleVersion -string 0.18.7 "$plist"
+              plutil -insert CFBundleShortVersionString -string 0.18.7 "$plist"
             done
           fi
           bash native/build.sh ${{ matrix.goos }}
@@ -49,10 +58,21 @@ jobs:
         if: matrix.goos == 'windows'
         shell: pwsh
         run: |
-          $version = "v0.18.6" -replace '^v', ''
+          $version = "v0.18.7" -replace '^v', ''
           & 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' "/DMyAppVersion=$version" viewer\installer.iss
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Copy-Item "viewer/build/bin/opsview-viewer-amd64-installer.exe" "${{ matrix.artifact }}-setup.exe"
+      - name: Verify Windows installation
+        if: matrix.goos == 'windows'
+        shell: pwsh
+        run: |
+          $dest = Join-Path $env:RUNNER_TEMP "OpsViewCheck"
+          $setup = Resolve-Path "./${{ matrix.artifact }}-setup.exe"
+          $result = Start-Process -FilePath $setup.Path -Wait -PassThru -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$dest`""
+          if ($result.ExitCode -ne 0) { throw "Installer failed: $($result.ExitCode)" }
+          foreach ($file in @("opsview-ui.exe","opsview-viewer.exe","licenses/LICENSE","licenses/THIRD-PARTY-NOTICES.md","licenses/UNICODE-LICENSE.txt","licenses/media-licenses.txt")) {
+            if ((Get-FileHash "$dest/$file").Hash -ne (Get-FileHash "viewer/build/bin/$file").Hash) { throw "Installed file mismatch: $file" }
+          }
       - name: Import signing certificate
         if: matrix.goos == 'darwin'
         env:

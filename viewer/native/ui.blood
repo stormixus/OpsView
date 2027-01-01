@@ -72,15 +72,27 @@ priv fn login(s: Wall, mut v: ui.View<Msg>) {
             } else {
             ink(mut v,"릴레이 연결",0xe7eef9,25.0,true)
             field(s,mut v,0,"서버 주소   ·   ws:// 또는 wss://")
-            field(s,mut v,1,"접속 PIN")
+            field(s,mut v,1,if use_saved(s) { "저장된 PIN 사용   ·   새 PIN 입력 가능" } else { "접속 PIN" })
             if !s.status.is_empty() { ink(mut v,s.status,0xf7c78d,13.0,false) }
+            if !s.busy {
+                v.row("store",ui.Box { align:.Center,gap:6.0 }) { mut v =>
+                    ink(mut v,"Blood Store",0x94adc4,12.0,true)
+                    fill(mut v)
+                    if use_saved(s) {
+                        act(mut v,"forget",if s.forget_confirm { "저장 해제 확인" } else { "저장 해제" },false)
+                    } else {
+                        if !s.saved_relay.is_empty() { act(mut v,"restore","불러오기",false) }
+                        act(mut v,"remember",if s.remember { if s.saved_relay.is_empty() { "저장 켬" } else { "교체 켬" } } else { "PIN 저장" },s.remember)
+                    }
+                }
+            }
             v.row("loginActions",ui.Box { align:.Center,gap:8.0 }) { mut v =>
                 if s.busy { act(mut v,"disconnect","취소",false) }
                 else {
                     act(mut v,"local","로컬 DVR",false)
                     act(mut v,"streamForm","스트림",false)
                     fill(mut v)
-                    act(mut v,"connect","연결하기   →",true)
+                    act(mut v,"connect",if use_saved(s) { "저장된 PIN으로 연결" } else { "연결하기   →" },true)
                     v.key(.Enter,ui.Mods {},.Act { key:"connect" })
                 }
             }

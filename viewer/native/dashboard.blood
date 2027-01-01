@@ -166,8 +166,10 @@ priv fn footer(s: Wall, mut v: ui.View<Msg>) {
     let fallback: u64 = 0
     let pending: u64 = 0
     let unanswered: u64 = 0
+    let ice_failed: u64 = 0
     for i in 0..s.tiles.len() {
         if s.mode == 0 && !s.local && !s.standalone {
+            if s.tiles[i].ice_failed { ice_failed += 1 }
             if s.tiles[i].unanswered { unanswered += 1 }
             if !s.tiles[i].peer_failed && (s.tiles[i].source != 2 || s.tiles[i].last == 0) { pending += 1 }
         }
@@ -186,6 +188,7 @@ priv fn footer(s: Wall, mut v: ui.View<Msg>) {
             ink(mut v,"LIVE   $live / ${s.tiles.len()}",0x60dcc8,12.0,true)
             if pending > 0 { ink(mut v,"WebRTC 연결 중  $pending",0x9fc6fc,12.0,false) }
             else if unanswered > 0 { ink(mut v,"WebRTC 응답 없음  $unanswered  ·  WS 재생  $fallback",0xf7c78d,12.0,false) }
+            else if ice_failed > 0 { ink(mut v,"WebRTC 경로 연결 실패  $ice_failed  ·  WS 재생  $fallback",0xf7c78d,12.0,false) }
             else if fallback > 0 { ink(mut v,"WS 전환  $fallback",0xf7c78d,12.0,false) }
             if s.focus < s.tiles.len() {
                 act(mut v,"back","그리드",false)

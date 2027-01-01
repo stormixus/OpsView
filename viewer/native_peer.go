@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"net"
 	"os"
 	"strings"
 	"sync"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/opsview/opsview/proto"
+	"github.com/pion/ice/v4"
 	"github.com/pion/webrtc/v4"
 )
 
@@ -20,6 +22,7 @@ type signaling struct {
 }
 
 var wallID atomic.Uint32
+var errICE = errors.New("WebRTC ICE connectivity check failed")
 var errNoAnswer = errors.New("no WebRTC signaling answer")
 
 func (s *signaling) answer(p proto.CameraPeer) {
@@ -58,7 +61,12 @@ func receiveCamera(ctx context.Context, offer func(string), answers <-chan strin
 	if stun := os.Getenv("OPSVIEW_STUN"); strings.HasPrefix(stun, "stun:") {
 		cfg.ICEServers = []webrtc.ICEServer{{URLs: []string{stun}}}
 	}
-	pc, err := webrtc.NewPeerConnection(cfg)
+	// OpsView agents advertise numeric addresses. Avoid per-tile multicast
+	// sockets and link-local IPv6 checks on unrelated tunnels and radios.
+	var settings webrtc.SettingEngine
+	settings.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
+	settings.SetIPFilter(func(ip net.IP) bool { return ip.To4() != nil || !ip.IsLinkLocalUnicast() })
+	pc, err := webrtc.NewAPI(webrtc.WithSettingEngine(settings)).NewPeerConnection(cfg)
 	if err != nil {
 		return err
 	}
@@ -132,6 +140,9 @@ func receiveCamera(ctx context.Context, offer func(string), answers <-chan strin
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-timeout.C:
+		if pc.ICEConnectionState() == webrtc.ICEConnectionStateChecking {
+			return errICE
+		}
 		return context.DeadlineExceeded
 	case track = <-tracks:
 	}

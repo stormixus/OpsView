@@ -43,8 +43,24 @@ if [[ "$target" == darwin ]]; then
   fi
   go build -ldflags="$tags" -o "$bin/opsview-viewer" ..
   blood build -o "$ui/Contents/MacOS/opsview-ui"
-  codesign --force --sign - "$ui"
-  codesign --force --sign - "$app"
+  # Keep the same app identity as the installed viewer for macOS network permissions.
+  identity=${OPSVIEW_SIGN_IDENTITY:-}
+  installed=/Applications/opsview-viewer.app
+  if [[ -z "$identity" && -d "$installed" ]] && codesign --verify --strict "$installed" 2>/dev/null; then
+    authority=$(codesign -dv --verbose=4 "$installed" 2>&1 | sed -n 's/^Authority=\(Developer ID Application: .*\)$/\1/p')
+    if [[ -n "$authority" ]]; then
+      identity=$(security find-identity -v -p codesigning | awk -F'"' -v name="$authority" '$2 == name {split($1,a," "); print a[2]; exit}')
+    fi
+  fi
+  if [[ -n "$identity" && "$identity" != "-" ]]; then
+    codesign --force --options runtime --timestamp=none --sign "$identity" "$ui"
+    codesign --force --options runtime --timestamp=none --sign "$identity" "$app"
+  else
+    echo "Ad-hoc signing: macOS may block WebRTC UDP. Set OPSVIEW_SIGN_IDENTITY for a stable local signature." >&2
+    codesign --force --sign - "$ui"
+    codesign --force --sign - "$app"
+  fi
+  codesign --verify --deep --strict "$app"
   exit
 fi
 if [[ "$target" == linux ]]; then

@@ -40,6 +40,7 @@ priv struct Tile {
     reported: u64 = 0
     peer_failed: bool = false
     unanswered: bool = false
+    ice_failed: bool = false
     ratio: f32 = 1.77778
     motion: bool = false
     roi: u64 = 0
@@ -58,6 +59,9 @@ priv struct Wall {
     inputs: Vec<str> = ["","","","","","","",""]
     online: bool = false
     local: bool = false
+    saved_relay: str = ""
+    remember: bool = false
+    forget_confirm: bool = false
     busy: bool = false
     auto: bool = false
     settings: bool = false
@@ -96,6 +100,7 @@ priv fn Wall.update_view(mut s: Wall) {
 
 priv fn apply_event(mut s: Wall, e: Event) {
     match e.kind {
+        "savedRelay" => { s.saved_relay = e.text.clone(); s.forget_confirm = false; s.remember = false }
         "address" => s.inputs[0] = e.text.clone()
         "auto" => s.auto = e.text == "true"
         "upgrade" => { s.upgrade = true; s.status = e.text.clone() }
@@ -150,6 +155,7 @@ priv fn apply_event(mut s: Wall, e: Event) {
                 let i = e.numbers[0]
                 s.tiles[i].peer_failed = true
                 s.tiles[i].unanswered = e.text == "unanswered"
+                s.tiles[i].ice_failed = e.text == "ice"
             }
         }
         "grid" => {
@@ -173,10 +179,15 @@ priv fn protocols(i: u64) -> str {
     if i == 0 { "onvif" } else if i == 1 { "rtsp" } else if i == 2 { "isapi" } else if i == 3 { "dahua" } else { "auto" }
 }
 
+priv fn use_saved(s: Wall) -> bool {
+    !s.saved_relay.is_empty() && s.inputs[0] == s.saved_relay && s.inputs[1].is_empty()
+}
+
 priv fn on(mut s: Wall, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
         .Pick { index } => s.focus = if s.focus == index { 36 } else { index }
         .Change { field, value } => {
+            if field == 0 || field == 1 { s.forget_confirm = false }
             if value.len() <= 512 {
                 if field == 1 || field == 5 { s.inputs[field] = unmask(s.inputs[field],value) }
                 else { s.inputs[field] = move value }
@@ -211,9 +222,15 @@ priv fn on(mut s: Wall, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                     s.page = 0
                     s.update_view()
                 }
+                "remember" => s.remember = !s.remember
+                "restore" => { s.inputs[0] = s.saved_relay.clone(); s.inputs[1] = ""; s.status = ""; s.remember = false }
+                "forget" => {
+                    if s.forget_confirm { s.queue.push(Request { action:"forget" }) }
+                    s.forget_confirm = !s.forget_confirm
+                }
                 "connect" => {
                     if !s.busy && !s.online {
-                        s.queue.push(Request { action:"connect", value:s.inputs[0].clone(), secret:s.inputs[1].clone() })
+                        s.queue.push(Request { action:if use_saved(s) { "saved" } else if s.remember { "remember" } else { "connect" }, value:s.inputs[0].clone(), secret:s.inputs[1].clone() })
                         s.busy = true
                     }
                 }
@@ -323,4 +340,24 @@ test "grid metadata and disconnect clear session identifiers" {
     assert s.online && s.dvr == 42 && s.page == 1 && s.tiles[1].channel == 18
     apply_event(mut s, Event {kind:"offline",text:"",numbers:[],labels:[]})
     assert !s.online && s.dvr == 0 && s.total == 0
+}
+
+test "saved login is limited to the original address and empty PIN" {
+    let s = Wall {}
+    assert !use_saved(s)
+    s.saved_relay = "wss://cam.example.com"
+    s.inputs[0] = "wss://cam.example.com"
+    assert use_saved(s)
+    s.inputs[1] = "123456"
+    assert !use_saved(s)
+    s.inputs[1] = ""
+    s.inputs[0] = "ws://cam.example.com"
+    assert !use_saved(s)
+}
+
+test "ICE timeout is distinct from missing signaling" {
+    let s = Wall {}
+    s.tiles.push(Tile {})
+    apply_event(mut s, Event {kind:"peerEnd",text:"ice",numbers:[0],labels:[]})
+    assert s.tiles[0].ice_failed && s.tiles[0].peer_failed && !s.tiles[0].unanswered
 }

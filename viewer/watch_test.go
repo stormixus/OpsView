@@ -107,7 +107,12 @@ func TestNativeWatcher(t *testing.T) {
 	var out bytes.Buffer
 	v := viewer{output: &output{w: &out}, view: command{DVR: 2, Tab: 0, Page: 1, Count: 1}}
 	v.relay, _ = watchURL("ws" + strings.TrimPrefix(srv.URL, "http"))
+	readyCount := 0
+	v.onReady = func() { readyCount++ }
 	v.watch(ctx, nil, "test-pin", filepath.Join(t.TempDir(), "address"))
+	if readyCount != 1 || v.onReady != nil {
+		t.Fatal("credential save must run once after authentication")
+	}
 	for _, kind := range []string{"online", "catalog", "grid"} {
 		header := out.Next(8)
 		if len(header) != 8 || header[0] != 255 {
@@ -124,5 +129,31 @@ func TestNativeWatcher(t *testing.T) {
 		if kind == "grid" && (len(ev.Numbers) != 6 || ev.Numbers[0] != 2 || ev.Numbers[5] != 5) {
 			t.Fatal(ev.Numbers)
 		}
+	}
+}
+
+func TestRejectedPINDoesNotSave(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u := websocket.Upgrader{}
+		ws, e := u.Upgrade(w, r, nil)
+		if e != nil {
+			t.Error(e)
+			return
+		}
+		defer ws.Close()
+		for i := 0; i < 2; i++ {
+			if _, _, e = ws.ReadMessage(); e != nil {
+				return
+			}
+		}
+		ws.WriteMessage(2, proto.MarshalMessage(proto.MsgError, nil))
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	v := viewer{output: &output{w: &bytes.Buffer{}}, onReady: func() { t.Error("saved rejected credentials") }}
+	v.relay, _ = watchURL(srv.URL)
+	if err := v.watch(ctx, nil, "test-pin", filepath.Join(t.TempDir(), "address")); err != errAuth {
+		t.Fatalf("expected auth rejection, got %v", err)
 	}
 }
