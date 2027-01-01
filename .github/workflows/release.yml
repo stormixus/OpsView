@@ -3,7 +3,7 @@ name: Viewer preflight
 on:
   push:
     tags:
-      - "viewer-check-0.18.10*"
+      - "viewer-check-0.18.11*"
 
 permissions:
   contents: read
@@ -46,11 +46,11 @@ jobs:
         shell: bash
         run: |
           cd viewer
-          export VERSION="v0.18.10"
+          export VERSION="v0.18.11"
           if [[ "$RUNNER_OS" == macOS ]]; then
             for plist in native/Info.plist native/UI.plist; do
-              plutil -replace CFBundleVersion -string 0.18.10 "$plist"
-              plutil -insert CFBundleShortVersionString -string 0.18.10 "$plist"
+              plutil -replace CFBundleVersion -string 0.18.11 "$plist"
+              plutil -insert CFBundleShortVersionString -string 0.18.11 "$plist"
             done
           fi
           bash native/build.sh ${{ matrix.goos }}
@@ -58,7 +58,7 @@ jobs:
         if: matrix.goos == 'windows'
         shell: pwsh
         run: |
-          $version = "v0.18.10" -replace '^v', ''
+          $version = "v0.18.11" -replace '^v', ''
           & 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' "/DMyAppVersion=$version" viewer\installer.iss
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Copy-Item "viewer/build/bin/opsview-viewer-amd64-installer.exe" "${{ matrix.artifact }}-setup.exe"

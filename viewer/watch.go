@@ -51,6 +51,13 @@ type viewer struct {
 	onReady    func()
 }
 
+func (s savedLogin) startupPIN(endpoint string) string {
+	if !s.valid() || (endpoint != "" && !s.matches(endpoint)) {
+		return ""
+	}
+	return s.PIN
+}
+
 func runViewer(ctx context.Context, cmds <-chan command, o *output) {
 	local := NewCCTVManager()
 	local.startup(ctx)
@@ -62,14 +69,17 @@ func runViewer(ctx context.Context, cmds <-chan command, o *output) {
 	path := filepath.Join(dir, "relay-url")
 	b, _ := os.ReadFile(path)
 	endpoint := strings.TrimSpace(string(b))
+	var startupPIN string
 	if os.Getenv("WATCH_URL") != "" {
+		startupPIN = os.Getenv("WATCH_PIN")
 		endpoint = os.Getenv("WATCH_URL")
 	} else {
 		saved, err := loadLogin()
 		if err != nil {
 			o.status(ctx, "notice", "저장된 PIN을 읽을 수 없습니다")
 		}
-		if endpoint == "" || saved.matches(endpoint) {
+		startupPIN = saved.startupPIN(endpoint)
+		if startupPIN != "" {
 			endpoint = saved.Address
 		}
 		if saved.PIN != "" {
@@ -122,8 +132,9 @@ func runViewer(ctx context.Context, cmds <-chan command, o *output) {
 		}
 		go v.remoteSession(session, controls, c.Secret, path)
 	}
-	if pin := os.Getenv("WATCH_PIN"); pin != "" && os.Getenv("WATCH_URL") != "" {
-		start(command{Value: endpoint, Secret: pin})
+	if startupPIN != "" {
+		start(command{Value: endpoint, Secret: startupPIN})
+		startupPIN = ""
 	}
 	for {
 		select {

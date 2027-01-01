@@ -157,3 +157,22 @@ func TestRejectedPINDoesNotSave(t *testing.T) {
 		t.Fatalf("expected auth rejection, got %v", err)
 	}
 }
+
+func TestSavedRelayStartup(t *testing.T) {
+	s := savedLogin{"wss://cam.example.com:443/watch", "001234"}
+	for _, addr := range []string{"", "cam.example.com", s.Address} {
+		if s.startupPIN(addr) != s.PIN {
+			t.Error("did not resume saved relay")
+		}
+	}
+	for _, addr := range []string{"ws://cam.example.com", "other.example.com", "cam.example.com:8443"} {
+		if s.startupPIN(addr) != "" {
+			t.Error("auto-login to different relay")
+		}
+	}
+	for _, invalid := range []savedLogin{{}, {s.Address, "bad"}, {"ws://", "123456"}} {
+		if invalid.startupPIN("") != "" {
+			t.Error("invalid stored login used")
+		}
+	}
+}
