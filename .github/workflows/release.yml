@@ -42,6 +42,7 @@ jobs:
           path: agent/opsview-agent-setup.exe
 
   build-viewer:
+    if: github.ref_name != 'v0.18.6'
     strategy:
       fail-fast: false
       matrix:
@@ -226,6 +227,7 @@ jobs:
         run: security delete-keychain build.keychain-db 2>/dev/null || true
 
   build-android:
+    if: github.ref_name != 'v0.18.6'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -281,6 +283,7 @@ jobs:
           path: opsview-android-*.apk
 
   build-relay-docker:
+    if: github.ref_name != 'v0.18.6'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -314,6 +317,10 @@ jobs:
 
   release:
     needs: [build-agent, build-viewer, build-android]
+    if: >-
+      always() && !cancelled() && needs.build-agent.result == 'success' &&
+      (github.ref_name == 'v0.18.6' ||
+       (needs.build-viewer.result == 'success' && needs.build-android.result == 'success'))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -352,11 +359,22 @@ jobs:
           HAS_UPDATE_KEY: ${{ secrets.ED25519_UPDATE_PRIVATE_KEY != '' }}
         run: echo "::warning::ED25519_UPDATE_PRIVATE_KEY not set; release assets are unsigned and the viewer auto-updater (fail-closed) will refuse to install them."
 
+      - name: Require signed agent installer
+        if: github.ref_name == 'v0.18.6'
+        run: |
+          test -s artifacts/opsview-agent-setup.exe
+          test -s artifacts/opsview-agent-setup.exe.sig
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event.release.tag_name || github.ref_name }}
           generate_release_notes: true
+          draft: ${{ github.ref_name == 'v0.18.6' }}
+          body: |
+            Windows agent update for OpsView camera WebRTC signaling and H.264 streaming.
+            Requires a compatible relay and viewer. Existing WS playback remains available.
+            Desktop viewer and Android builds remain available in v0.18.5.
           append_body: true
           files: |
             artifacts/*.dmg
