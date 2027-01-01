@@ -16,8 +16,12 @@
 - 기존 `~/.opsview/cctv.db`는 로컬 DVR 모드에서 사용한다. DVR 추가 시 이름, 호스트와
   포트, 사용자, 비밀번호, 프로토콜을 입력한다. 네이티브 카메라 디코더는 H.264 전용이다.
 - 초기 연결에는 WS를 사용한다. 상단의 WebRTC, WS, HLS는 요청한 방식이고 타일 위의 표시는 현재 재생 방식이다.
-  WebRTC는 OVP 메시지 15를 지원하는 Agent와 Relay가 있어야 한다. 필요하면 두 쪽 모두
-  `OPSVIEW_STUN`에 관리 중인 stun: 주소를 설정한다. TURN은 포함하지 않는다.
+  WebRTC는 OVP 메시지 15를 지원하는 Agent와 Relay가 있어야 한다. ops.hotelpos.net에 WSS로 연결한 경우 WebRTC 선택 시
+  같은 서버에서 단기 이용권을 받아 TURN 연결도 시도한다. 직접 연결이 가능하면 우선 사용한다.
+  별도 구축 환경에서는 필요하면 두 쪽 모두
+  `OPSVIEW_STUN`에 관리 중인 stun: 주소를 설정한다. 외부망에서 직접 연결이 어려우면 뷰어에 관리 중인 TURN 서버 주소
+  `OPSVIEW_TURN`(예시 `turns:relay.example.org:443?transport=tcp`)와 `OPSVIEW_TURN_USER`,
+  `OPSVIEW_TURN_PASSWORD`를 함께 설정한다. 직접 연결과 중계를 함께 시도한다. TURN 서버는 별도로 운영한다.
   WebRTC 협상 중에는 WS 영상을 유지한다. 요청 후 5초 안에 응답이 없으면 하단에 표시한다.
   첫 RTP 패킷이 도착한 채널만 WS 구독을 해제한다. 이후 RTP 수신이나 화면 갱신이 중단되면 해당 채널만 WS로 복귀한다.
 - 1·4·9·16·25·36 분할과 페이지 전환을 지원한다. 타일을 클릭하면 확대되고 다시 클릭하거나

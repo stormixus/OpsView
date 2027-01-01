@@ -38,11 +38,18 @@ func testKeyframe(t *testing.T) []byte {
 	return out
 }
 
-func TestNativePeerRTP(t *testing.T) {
+func TestNativePeerRTP(t *testing.T) { testNativePeerRTP(t, nil) }
+
+func testNativePeerRTP(t *testing.T, bridge *turnBridge) {
 	t.Setenv("OPSVIEW_STUN", "")
+	t.Setenv("OPSVIEW_TURN", "")
 	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
 	defer cancel()
-	sender, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	var se webrtc.SettingEngine
+	if bridge != nil {
+		se.SetIncludeLoopbackCandidate(true)
+	}
+	sender, err := webrtc.NewAPI(webrtc.WithSettingEngine(se)).NewPeerConnection(webrtc.Configuration{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,6 +63,9 @@ func TestNativePeerRTP(t *testing.T) {
 	}
 	answers := make(chan string, 1)
 	offer := func(sdp string) {
+		if bridge != nil && (!strings.Contains(sdp, " typ relay") || strings.Contains(sdp, " typ host")) {
+			t.Fatal("expected only TURN candidates")
+		}
 		if !strings.Contains(sdp, "a=recvonly") || strings.Contains(sdp, "VP8") {
 			t.Fatal("expected H264 receive-only SDP")
 		}
@@ -116,7 +126,7 @@ func TestNativePeerRTP(t *testing.T) {
 	var seenSTAP, seenFU bool
 	var start int64
 	done := errors.New("received")
-	err = receiveCamera(ctx, offer, answers, func(pkt []byte) error {
+	err = receiveCamera(ctx, bridge, offer, answers, func(pkt []byte) error {
 		if len(pkt) < 13 || pkt[0]>>6 != 2 {
 			t.Fatal("invalid RTP datagram")
 		}

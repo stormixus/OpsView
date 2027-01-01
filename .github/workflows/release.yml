@@ -3,7 +3,7 @@ name: Viewer preflight
 on:
   push:
     tags:
-      - "viewer-check-0.18.8*"
+      - "viewer-check-0.18.9*"
 
 permissions:
   contents: read
@@ -46,11 +46,11 @@ jobs:
         shell: bash
         run: |
           cd viewer
-          export VERSION="v0.18.8"
+          export VERSION="v0.18.9"
           if [[ "$RUNNER_OS" == macOS ]]; then
             for plist in native/Info.plist native/UI.plist; do
-              plutil -replace CFBundleVersion -string 0.18.8 "$plist"
-              plutil -insert CFBundleShortVersionString -string 0.18.8 "$plist"
+              plutil -replace CFBundleVersion -string 0.18.9 "$plist"
+              plutil -insert CFBundleShortVersionString -string 0.18.9 "$plist"
             done
           fi
           bash native/build.sh ${{ matrix.goos }}
@@ -58,7 +58,7 @@ jobs:
         if: matrix.goos == 'windows'
         shell: pwsh
         run: |
-          $version = "v0.18.8" -replace '^v', ''
+          $version = "v0.18.9" -replace '^v', ''
           & 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' "/DMyAppVersion=$version" viewer\installer.iss
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Copy-Item "viewer/build/bin/opsview-viewer-amd64-installer.exe" "${{ matrix.artifact }}-setup.exe"
@@ -96,6 +96,17 @@ jobs:
           } finally {
             Get-Process opsview-ui,opsview-viewer -ErrorAction SilentlyContinue | Stop-Process -Force
           }
+      - name: Verify TURN and native H264 on Windows
+        if: matrix.goos == 'windows'
+        shell: pwsh
+        run: |
+          $env:OPSVIEW_TEST_WALL = Join-Path $env:RUNNER_TEMP 'OpsViewCheck\opsview-ui.exe'
+          go test -count=1 -v -run '^TestNativeTurnMedia$' ./viewer
+      - name: Verify TURN and native H264 on macOS
+        if: matrix.goos == 'darwin'
+        run: |
+          export OPSVIEW_TEST_WALL="$PWD/viewer/build/bin/opsview-viewer.app/Contents/MacOS/OpsView.app/Contents/MacOS/opsview-ui"
+          go test -count=1 -v -run '^TestNativeTurnMedia$' ./viewer
       - name: Import signing certificate
         if: matrix.goos == 'darwin'
         env:

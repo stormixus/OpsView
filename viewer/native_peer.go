@@ -17,6 +17,7 @@ import (
 
 // Each authenticated watcher owns its own answer table.
 type signaling struct {
+	pin     string
 	pending sync.Map
 	send    func([]byte) error
 }
@@ -30,7 +31,7 @@ func (s *signaling) answer(p proto.CameraPeer) {
 		f.(func(proto.CameraPeer))(p)
 	}
 }
-func (s *signaling) camera(ctx context.Context, dvr int64, channel int, write func([]byte) error) error {
+func (s *signaling) camera(ctx context.Context, dvr int64, channel int, ticket string, write func([]byte) error) error {
 	id := wallID.Add(1)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -47,25 +48,44 @@ func (s *signaling) camera(ctx context.Context, dvr int64, channel int, write fu
 	})
 	defer s.pending.Delete(id)
 	defer s.send(proto.CameraPeer{ID: id, Action: "stop"}.Message())
-	return receiveCamera(ctx, func(offer string) {
+	var bridge *turnBridge
+	if ticket != "" {
+		bridge = &turnBridge{ctx: ctx, endpoint: "wss://ops.hotelpos.net/ops-turn/v1/stream", ticket: ticket}
+	}
+	return receiveCamera(ctx, bridge, func(offer string) {
 		if s.send(proto.CameraPeer{ID: id, Action: "offer", DVR: dvr, Channel: channel, SDP: offer}.Message()) != nil {
 			cancel()
 		}
 	}, answers, write)
 }
 
-// Pion handles ICE, DTLS and SRTP. Do not unmarshal payloads, buffer
-// access units or decode in Go. TrackRemote.Read yields full plaintext RTP.
-func receiveCamera(ctx context.Context, offer func(string), answers <-chan string, write func([]byte) error) error {
+func cameraICEConfig() webrtc.Configuration {
 	cfg := webrtc.Configuration{}
 	if stun := os.Getenv("OPSVIEW_STUN"); strings.HasPrefix(stun, "stun:") {
 		cfg.ICEServers = []webrtc.ICEServer{{URLs: []string{stun}}}
 	}
+	endpoint := os.Getenv("OPSVIEW_TURN")
+	user, password := os.Getenv("OPSVIEW_TURN_USER"), os.Getenv("OPSVIEW_TURN_PASSWORD")
+	if user != "" && password != "" && (strings.HasPrefix(endpoint, "turn:") || strings.HasPrefix(endpoint, "turns:")) {
+		cfg.ICEServers = append(cfg.ICEServers, webrtc.ICEServer{URLs: []string{endpoint}, Username: user, Credential: password})
+	}
+	return cfg
+}
+
+// Pion handles ICE, DTLS and SRTP. Do not unmarshal payloads, buffer
+// access units or decode in Go. TrackRemote.Read yields full plaintext RTP.
+func receiveCamera(ctx context.Context, bridge *turnBridge, offer func(string), answers <-chan string, write func([]byte) error) error {
+	cfg := cameraICEConfig()
 	// OpsView agents advertise numeric addresses. Avoid per-tile multicast
 	// sockets and link-local IPv6 checks on unrelated tunnels and radios.
 	var settings webrtc.SettingEngine
 	settings.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
 	settings.SetIPFilter(func(ip net.IP) bool { return ip.To4() != nil || !ip.IsLinkLocalUnicast() })
+	gatherTimeout := 2 * time.Second
+	if bridge != nil {
+		gatherTimeout = 5 * time.Second
+		bridge.configure(&cfg, &settings)
+	}
 	pc, err := webrtc.NewAPI(webrtc.WithSettingEngine(settings)).NewPeerConnection(cfg)
 	if err != nil {
 		return err
@@ -119,7 +139,7 @@ func receiveCamera(ctx context.Context, offer func(string), answers <-chan strin
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-gathered:
-	case <-time.After(2 * time.Second):
+	case <-time.After(gatherTimeout):
 	}
 	offer(pc.LocalDescription().SDP)
 	timeout := time.NewTimer(5 * time.Second)

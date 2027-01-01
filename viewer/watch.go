@@ -235,7 +235,7 @@ func (v *viewer) watch(parent context.Context, controls <-chan command, pin, pat
 	defer stop()
 	ws.SetReadLimit(proto.MaxPayloadSize + proto.HeaderSize)
 	var mu sync.Mutex
-	v.peer = &signaling{send: func(b []byte) error {
+	v.peer = &signaling{pin: pin, send: func(b []byte) error {
 		mu.Lock()
 		defer mu.Unlock()
 		ws.SetWriteDeadline(time.Now().Add(4 * time.Second))
@@ -443,10 +443,11 @@ func (v *viewer) selectView(parent context.Context, c command) {
 		return slots[frame[0]].preview(frame, write)
 	}
 	v.startPeers = func() {
+		ticket := gridTicket(v.relay, v.cfg.AgentID, peer.pin)
 		for i, channel := range channels {
 			go func() {
 				slot := &slots[i]
-				err := peer.camera(ctx, c.DVR, channel, progress.rtpWriter(i, channels, func(frame []byte) error {
+				err := peer.camera(ctx, c.DVR, channel, ticket(ctx), progress.rtpWriter(i, channels, func(frame []byte) error {
 					slot.takeOver()
 					return write(frame)
 				}))

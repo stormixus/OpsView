@@ -192,10 +192,7 @@ pub fn main() -> u8 {
                     if (s.settings || s.adding || s.rename || (s.focus < s.tiles.len() && s.focus != i)) && now < s.tiles[i].last+1000000000 { continue }
                     // A 2x2 luma box shares one native 4:2:0 chroma sample.
                     // Keep every decoded frame and restore full resolution on focus.
-                    let area = s.width*s.height/s.tiles.len().to_f32()
-                    let half = (decoders[i].width()/2)*(decoders[i].height()/2)
-                    let small = s.focus != i && s.tiles.len() >= 9 && area <= half.to_f32() && decoders[i].width() >= 900
-                    let step: u64 = if small { 2 } else { 1 }
+                    let step = upload_step(s,i,decoders[i].width(),decoders[i].height())
                     let w = decoders[i].width()/step
                     let h = decoders[i].height()/step
                     pixels(decoders[i],step,mut rgba)
@@ -223,4 +220,28 @@ priv fn moving(mut detector: vision.Motion, mut result: vision.MotionResult, d: 
         if roi == 0 || (roi == 1 && r.x < 0.5) || (roi == 2 && r.x+r.w > 0.5) || (roi == 3 && r.y < 0.5) || (roi == 4 && r.y+r.h > 0.5) { return true }
     }
     false
+}
+
+// Only the CCTV pane shares its pixels among cameras in mixed view.
+priv fn upload_step(s: Wall, i: u64, width: u64, height: u64) -> u64 {
+    if s.focus == i || s.tiles.len() < 9 || width < 900 { return 1 }
+    let share: f32 = if s.tab != 2 { 1.0 } else if s.vertical { 0.46 } else { 0.44 }
+    let area = s.width*s.height*share/s.tiles.len().to_f32()
+    if area <= ((width/2)*(height/2)).to_f32() { 2 } else { 1 }
+}
+
+test "mixed view scales camera uploads with the CCTV pane and restores focus" {
+    let s = Wall { width:1920.0,height:1080.0,tiles:Vec.filled(16,Tile {}),tab:2 }
+    assert upload_step(s,0,960,480) == 2
+    s.vertical = true
+    assert upload_step(s,0,960,480) == 2
+    s.focus = 0
+    assert upload_step(s,0,960,480) == 1
+    s.focus = 36
+    s.tab = 1
+    assert upload_step(s,0,960,480) == 1
+    s.tab = 2
+    s.width = 3840.0
+    s.height = 2160.0
+    assert upload_step(s,0,960,480) == 1
 }
