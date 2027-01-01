@@ -14,7 +14,11 @@ curl --fail --location --retry 3 "$url/SHA256SUMS.txt" -o sums
 curl --fail --location --retry 3 "$url/$archive" -o "$archive"
 grep -F "  $archive" sums > expected
 if command -v sha256sum >/dev/null; then sha256sum -c expected; else shasum -a 256 -c expected; fi
-if [[ "$1" == windows ]]; then unzip -q "$archive"; else tar xzf "$archive"; fi
+if [[ "$1" == windows ]]; then
+  powershell.exe -NoProfile -Command "Expand-Archive -Path '$archive' -DestinationPath ."
+else
+  tar xzf "$archive"
+fi
 tool=$(find "$PWD" -type f \( -name blood -o -name blood.exe \) | head -1)
 test -n "$tool"
 "$tool" --version
