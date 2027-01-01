@@ -109,11 +109,8 @@ func testNativePeerRTP(t *testing.T, bridge *turnBridge) {
 		cmd := exec.CommandContext(ctx, path)
 		cmd.Stdout = &progress
 		cmd.Stderr = os.Stderr
-		pipe, err := cmd.StdinPipe()
+		pipe, err := startUI(cmd)
 		if err != nil {
-			t.Fatal(err)
-		}
-		if err = cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
 		defer func() {
@@ -181,17 +178,46 @@ func TestNativeSixteenCameras(t *testing.T) {
 		t.Skip("requires built viewer")
 	}
 	key := testKeyframe(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	data, err := os.ReadFile("media/testdata/relay.mp4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var units [][]byte
+	for len(data) >= 8 {
+		size := int(binary.BigEndian.Uint32(data))
+		if size < 8 || size > len(data) {
+			t.Fatal("bad fixture")
+		}
+		if string(data[4:8]) == "mdat" {
+			unit := data[8:size]
+			for rest := unit; len(rest) > 0; {
+				n := int(binary.BigEndian.Uint32(rest))
+				binary.BigEndian.PutUint32(rest, 1)
+				rest = rest[4+n:]
+			}
+			units = append(units, unit)
+		}
+		data = data[size:]
+	}
+	if len(units) < 65 {
+		t.Fatal("short fixture")
+	}
+	units[0] = key
+	t.Run("normal", func(t *testing.T) { playGrid(t, path, units[:65]) })
+	for i := range units {
+		units[i] = key
+	}
+	t.Run("IDR_burst", func(t *testing.T) { playGrid(t, path, units[:65]) })
+}
+func playGrid(t *testing.T, path string, units [][]byte) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path)
 	var seen wallProgress
 	cmd.Stdout = &seen
 	cmd.Stderr = os.Stderr
-	in, err := cmd.StdinPipe()
+	in, err := startUI(cmd)
 	if err != nil {
-		t.Fatal(err)
-	}
-	if err = cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	defer func() {
@@ -201,8 +227,8 @@ func TestNativeSixteenCameras(t *testing.T) {
 		}
 	}()
 	packetizer := rtp.NewPacketizer(1200, 96, 42, &codecs.H264Payloader{}, rtp.NewFixedSequencer(33), 90000)
-	for frame := 0; frame < 65; frame++ {
-		for _, p := range packetizer.Packetize(key, 3000) {
+	for _, unit := range units {
+		for _, p := range packetizer.Packetize(unit, 3000) {
 			b, err := p.Marshal()
 			if err != nil {
 				t.Fatal(err)

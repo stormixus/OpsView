@@ -76,6 +76,20 @@ func (o *output) brand(ctx context.Context) {
 
 var reportStartupError = func(err error) {}
 
+func startUI(cmd *exec.Cmd) (*os.File, error) {
+	r, w, err := mediaPipe()
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	cmd.Stdin = r
+	if err = cmd.Start(); err != nil {
+		w.Close()
+		return nil, err
+	}
+	return w, nil
+}
+
 func main() {
 	path, err := os.Executable()
 	if err != nil {
@@ -94,17 +108,13 @@ func main() {
 		child.Stderr = os.Stderr
 	}
 	child.Env = append(os.Environ(), "WATCH_PIN=")
-	in, err := child.StdinPipe()
-	if err != nil {
-		reportStartupError(err)
-		log.Fatal(err)
-	}
 	out, err := child.StdoutPipe()
 	if err != nil {
 		reportStartupError(err)
 		log.Fatal(err)
 	}
-	if err = child.Start(); err != nil {
+	in, err := startUI(child)
+	if err != nil {
 		reportStartupError(err)
 		log.Fatal(err)
 	}
