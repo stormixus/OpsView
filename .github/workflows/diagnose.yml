@@ -1,0 +1,31 @@
+name: Windows startup diagnostics
+on:
+  push:
+    tags: ["viewer-diag-187-*"]
+permissions:
+  contents: read
+jobs:
+  launch:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - shell: pwsh
+        run: |
+          curl.exe -fsSL --retry 3 -o setup.exe https://github.com/stormixus/OpsView/releases/download/v0.18.7/opsview-viewer-windows-amd64-setup.exe
+          if ((Get-FileHash setup.exe).Hash -ne "5f5e0283cb9afc5d6ce693935f444084cbbba029da8e236ac9c57414a0c3f4df") {throw "hash"}
+          $dest = Join-Path $env:RUNNER_TEMP "OpsViewCheck"
+          Start-Process .\setup.exe -Wait -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$dest`""
+          Get-CimInstance Win32_VideoController | Select-Object Name | Out-Host
+          foreach ($mode in 1,2) {
+            $opts = @{}
+            if ($mode -eq 2) { $opts.RedirectStandardError = "err.txt"; $opts.RedirectStandardOutput = "out.txt" }
+            $p = Start-Process "$dest/opsview-viewer.exe" @opts -PassThru
+            Start-Sleep 6
+            $p.Refresh()
+            $p | Format-List HasExited,ExitCode,Responding,MainWindowHandle
+            Get-Process opsview-ui -EA SilentlyContinue | Format-List Id,MainWindowTitle,MainWindowHandle,Responding
+            if (!$p.HasExited) {taskkill /PID $p.Id /T /F}
+            if (Test-Path err.txt) {Get-Content err.txt -Tail 10}
+          }
+          Get-WinEvent -LogName Application -MaxEvents 60 -EA SilentlyContinue | Where-Object Message -match opsview | Select-Object -ExpandProperty Message
+          exit 0
