@@ -1,0 +1,162 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"errors"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v4/pkg/media"
+)
+
+// Convert the first synthetic keyframe to Annex B for the test sender only.
+func testKeyframe(t *testing.T) []byte {
+	data, err := os.ReadFile("media/testdata/relay.mp4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []byte
+	add := func(n []byte) { out = append(out, 0, 0, 0, 1); out = append(out, n...) }
+	cfg := data[bytes.Index(data, []byte("avcC"))+4:]
+	s := int(binary.BigEndian.Uint16(cfg[6:]))
+	add(cfg[8 : 8+s])
+	p := int(binary.BigEndian.Uint16(cfg[9+s:]))
+	add(cfg[11+s : 11+s+p])
+	at := bytes.Index(data, []byte("mdat")) - 4
+	payload := data[at+8 : at+int(binary.BigEndian.Uint32(data[at:]))]
+	for len(payload) > 0 {
+		n := int(binary.BigEndian.Uint32(payload))
+		add(payload[4 : 4+n])
+		payload = payload[4+n:]
+	}
+	return out
+}
+
+func TestNativePeerRTP(t *testing.T) {
+	t.Setenv("OPSVIEW_STUN", "")
+	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+	defer cancel()
+	sender, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sender.Close()
+	track, err := webrtc.NewTrackLocalStaticSample(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264, ClockRate: 90000}, "camera", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = sender.AddTrack(track); err != nil {
+		t.Fatal(err)
+	}
+	answers := make(chan string, 1)
+	offer := func(sdp string) {
+		if !strings.Contains(sdp, "a=recvonly") || strings.Contains(sdp, "VP8") {
+			t.Fatal("expected H264 receive-only SDP")
+		}
+		if err := sender.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: sdp}); err != nil {
+			t.Fatal(err)
+		}
+		answer, err := sender.CreateAnswer(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gathered := webrtc.GatheringCompletePromise(sender)
+		if err = sender.SetLocalDescription(answer); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-gathered:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		answers <- sender.LocalDescription().SDP
+	}
+	key := testKeyframe(t)
+	go func() {
+		tick := time.NewTicker(70 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				_ = track.WriteSample(media.Sample{Data: key, Duration: 70 * time.Millisecond})
+			}
+		}
+	}()
+	var progress wallProgress
+	path := os.Getenv("OPSVIEW_TEST_WALL")
+	var write = func([]byte) error { return nil }
+	if path != "" {
+		cmd := exec.CommandContext(ctx, path)
+		cmd.Stdout = &progress
+		cmd.Stderr = os.Stderr
+		pipe, err := cmd.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			pipe.Close()
+			if err := cmd.Wait(); err != nil {
+				t.Error(err)
+			}
+		}()
+		write = func(frame []byte) error { _, err := pipe.Write(frame); return err }
+	}
+	sink := progress.rtpWriter(0, []int{9}, write)
+	var seenSTAP, seenFU bool
+	var start int64
+	done := errors.New("received")
+	err = receiveCamera(ctx, offer, answers, func(pkt []byte) error {
+		if len(pkt) < 13 || pkt[0]>>6 != 2 {
+			t.Fatal("invalid RTP datagram")
+		}
+		switch pkt[12] & 31 {
+		case 24:
+			seenSTAP = true
+		case 28:
+			seenFU = true
+		}
+		if err := sink(pkt); err != nil {
+			return err
+		}
+		if start == 0 {
+			start = progress[0].Load()
+		}
+		if seenSTAP && seenFU && (path == "" || progress[0].Load() > start+1000) {
+			return done
+		}
+		return nil
+	})
+	if err != done {
+		t.Fatalf("STAP-A=%v FU-A=%v: %v", seenSTAP, seenFU, err)
+	}
+}
+
+func TestNativeRTPFrameAndStall(t *testing.T) {
+	var p wallProgress
+	calls := 0
+	w := p.rtpWriter(1, []int{1, 500}, func(b []byte) error {
+		calls++
+		if !bytes.Equal(b, []byte{129, 2, 0, 0, 0, 2, 1, 244, 128, 96}) {
+			t.Fatal(b)
+		}
+		return nil
+	})
+	if err := w([]byte{128, 96}); err != nil {
+		t.Fatal(err)
+	}
+	p[1].Store(time.Now().Add(-11 * time.Second).UnixMilli())
+	if w([]byte{128, 96}) == nil || calls != 1 {
+		t.Fatal("stalled decoder should fall back")
+	}
+}

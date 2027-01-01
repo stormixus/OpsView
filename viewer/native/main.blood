@@ -1,0 +1,226 @@
+namespace opswall
+
+priv extern service Pipe {
+    fn send(data: [u8]) = "ops_send"
+    fn decoded(slot: u32) = "ops_decoded"
+    fn read(mut buf: [u8]) -> i32 = "ops_read"
+}
+
+priv fn shell(_s: Wall, mut sh: ui.app.Shell<u8, Msg>) {
+    sh.window(1, "OpsView", 1280.0, 800.0)
+}
+
+priv fn color(x: i32) -> u8 { std.num.clamp(x / 256, 0, 255).to_u8() }
+
+priv fn pixels(d: h264.Decoder, step: u64, mut out: Vec<u8>) {
+    let w = d.width()/step
+    let h = d.height()/step
+    if out.len() < w*h*4 { out = Vec.filled(w*h*4, 255) }
+    let y = d.y()
+    let u = d.u()
+    let v = d.v()
+    for j in 0..h {
+        for i in 0..w {
+            let pos = j*step*d.y_stride()+i*step
+            let luma = if step == 1 { y[pos].to_i32() } else {
+                (y[pos].to_i32()+y[pos+1].to_i32()+y[pos+d.y_stride()].to_i32()+y[pos+d.y_stride()+1].to_i32()+2)/4
+            }
+            let a = 298 * (luma-16)
+            let k = (j*step/2)*d.chroma_stride()+i*step/2
+            let b = u[k].to_i32()-128
+            let c = v[k].to_i32()-128
+            let at = (j*w+i)*4
+            out[at] = color(a+459*c)
+            out[at+1] = color(a-55*b-136*c)
+            out[at+2] = color(a+541*b)
+        }
+    }
+}
+
+priv fn feed(mut d: h264.Decoder, packet: [u8]) -> bool {
+    let span = sample(packet)
+    if span != 0 {
+        let i = span >> 32
+        return d.decode(packet[i..i+(span & 0xffffffff)]) ?? false
+    }
+    let cfg = config(packet)
+    let off = cfg >> 32
+    let data = packet[off..off+(cfg & 0xffffffff)]
+    let lens = parameters(data)
+    if lens != 0 {
+        let a = (lens >> 16).to_u64()
+        let b = (lens & 65535).to_u64()
+        if (try d.configure(data[8..8+a], data[11+a..11+a+b])).is_err() { return false }
+    }
+    false
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, Pipe } {
+        let runner = ui.app.Runner.open<u8, Msg>()
+        defer runner.close()
+        runner.set_idle_wait_ms(4)
+        let decoders: Vec<h264.Decoder> = []
+        let streams: Vec<Stream> = []
+        let detectors: Vec<vision.Motion> = []
+        let result = vision.motion_result()
+        let s = Wall {}
+        let tick: u64 = 0
+        let buf: Vec<u8> = Vec.filled(35389448, 0)
+        let rgba: Vec<u8> = []
+        let have: u64 = 0
+        let want: u64 = 8
+        while runner.next(mut s, shell, draw, on) {
+            if runner.window(1) is .Some(info) {
+                s.width = info.w
+                s.height = info.h
+            }
+            for i in 0..s.queue.len() {
+                let line = std.json.encode(s.queue[i])
+                line.push("\n")
+                Pipe.send(std.bytes.of_str(line))
+            }
+            s.queue.clear()
+            runner.set_idle_wait_ms(if s.online && !s.settings && !s.adding && !s.rename { 6 } else { 24 })
+            let now = runner.now_ns()
+            if now > tick+1000000000 {
+                for i in 0..s.tiles.len() {
+                    s.tiles[i].fps = ((s.tiles[i].frames.to_u64()*1000000000+(now-tick)/2)/(now-tick)).to_u32()
+                    s.tiles[i].frames = 0
+                }
+                tick = now
+            }
+            for i in 0..s.tiles.len() {
+                if s.tiles[i].last > 0 && now > s.tiles[i].last + 4000000000 {
+                    s.tiles[i].last = 0
+                    runner.invalidate(1)
+                }
+            }
+            for _ in 0..512 {
+                if runner.now_ns() > now+12000000 { break }
+                let n = Pipe.read(mut buf[have..want])
+                if n < 0 { return 0 }
+                if n == 0 { break }
+                have += n.to_u64()
+                if have < want { continue }
+                if want == 8 {
+                    want += std.bytes.load_u32_be(buf, 2).to_u64()
+                    if want > buf.len() || want == 8 { return 1 }
+                    continue
+                }
+                let end = want
+                have = 0
+                want = 8
+                if buf[0] == 255 {
+                    let line = std.text.from_utf8_slice(buf[8..end]) ?? ""
+                    if (try std.json.decode<Event>(line)) is .Ok(e) {
+                        let reset = e.kind == "offline" || e.kind == "connecting" || e.kind == "retry" || e.kind == "error"
+                        if reset || e.kind == "grid" {
+                            if runner.take_slot(0) is .Some(slot) {
+                                for t in 0..s.tiles.len() {
+                                    if !s.tiles[t].image.is_none() { slot.sh.release_image(s.tiles[t].image) }
+                                }
+                                if reset && !s.desktop.image.is_none() {
+                                    slot.sh.release_image(s.desktop.image)
+                                    s.desktop = Tile {}
+                                }
+                                runner.restore_slot(0, move slot)
+                            }
+                            s.tiles.clear()
+                            decoders.clear()
+                            streams.clear()
+                            detectors.clear()
+                        }
+                        apply_event(mut s,e)
+                        runner.invalidate(1)
+                    }
+                    continue
+                }
+                if buf[0] == 253 {
+                    let side = std.bytes.load_u16_be(buf,6).to_u64()
+                    if side > 0 && side*side*4 == end-8 {
+                        if runner.take_slot(0) is .Some(slot) {
+                            s.logo = slot.sh.replace_image(s.logo,buf[8..end],side,side)
+                            runner.restore_slot(0,move slot)
+                            runner.invalidate(1)
+                        }
+                    }
+                    continue
+                }
+                if buf[0] == 254 {
+                    let w = std.bytes.load_u16_be(buf,6).to_u64()
+                    if w == 0 || (end-8) % (4*w) != 0 { continue }
+                    let h = (end-8)/(4*w)
+                    if runner.take_slot(0) is .Some(slot) {
+                        s.desktop.image = slot.sh.replace_image(s.desktop.image,buf[8..end],w,h)
+                        s.desktop.ratio = w.to_f32()/h.to_f32()
+                        s.desktop.last = now
+                        runner.restore_slot(0,move slot)
+                        runner.invalidate(1)
+                    }
+                    continue
+                }
+                let i = (buf[0] & 63).to_u64()
+                if i >= buf[1].to_u64() || buf[1] > 36 { return 1 }
+                let source = buf[0] >> 6
+                while decoders.len() < buf[1].to_u64() {
+                    decoders.push(h264.Decoder.new())
+                    streams.push(Stream {})
+                    detectors.push(vision.Motion.new(vision.motion_defaults()))
+                    if s.tiles.len() < decoders.len() { s.tiles.push(Tile {}) }
+                }
+                s.tiles[i].channel = std.bytes.load_u16_be(buf,6).to_u64()
+                if source != s.tiles[i].source {
+                    decoders[i].reset()
+                    streams[i] = Stream {}
+                    s.tiles[i].last = 0
+                    s.tiles[i].source = source
+                    runner.invalidate(1)
+                }
+                let ready = if source >= 2 {
+                    receive_rtp(mut streams[i], mut decoders[i], buf[8..end])
+                } else if source == 1 {
+                    decoders[i].decode(buf[8..end]) ?? false
+                } else { feed(mut decoders[i], buf[8..end]) }
+                if ready {
+                    s.tiles[i].frames += 1
+                    if s.detect && now >= s.tiles[i].checked+125000000 {
+                        s.tiles[i].checked = now
+                        s.tiles[i].motion = moving(mut detectors[i],mut result,decoders[i],now,s.tiles[i].roi)
+                    }
+                    // Keep inter-frame state hot but only refresh hidden images once per second.
+                    if (s.settings || s.adding || s.rename || (s.focus < s.tiles.len() && s.focus != i)) && now < s.tiles[i].last+1000000000 { continue }
+                    // A 2x2 luma box shares one native 4:2:0 chroma sample.
+                    // Keep every decoded frame and restore full resolution on focus.
+                    let area = s.width*s.height/s.tiles.len().to_f32()
+                    let half = (decoders[i].width()/2)*(decoders[i].height()/2)
+                    let small = s.focus != i && s.tiles.len() >= 9 && area <= half.to_f32() && decoders[i].width() >= 900
+                    let step: u64 = if small { 2 } else { 1 }
+                    let w = decoders[i].width()/step
+                    let h = decoders[i].height()/step
+                    pixels(decoders[i],step,mut rgba)
+                    if runner.take_slot(0) is .Some(slot) {
+                        s.tiles[i].image = slot.sh.replace_image(s.tiles[i].image, rgba[0..w*h*4], w, h)
+                        if source == 2 && !s.tiles[i].image.is_none() && (s.tiles[i].reported == 0 || now >= s.tiles[i].reported + 1000000000) {
+                            Pipe.decoded(i.to_u32())
+                            s.tiles[i].reported = now
+                        }
+                        s.tiles[i].last = now
+                        s.tiles[i].ratio = w.to_f32()/h.to_f32()
+                        runner.restore_slot(0, move slot)
+                        runner.invalidate(1)
+                    }
+                }
+            }
+        }
+        0
+    }
+}
+
+priv fn moving(mut detector: vision.Motion, mut result: vision.MotionResult, d: h264.Decoder, now: u64, roi: u64) -> bool {
+    if (try vision.update(mut detector,d.y(),d.width(),d.height(),d.y_stride(),(now/1000).to_i64(),mut result)).is_err() { return false }
+    for r in result.regions {
+        if roi == 0 || (roi == 1 && r.x < 0.5) || (roi == 2 && r.x+r.w > 0.5) || (roi == 3 && r.y < 0.5) || (roi == 4 && r.y+r.h > 0.5) { return true }
+    }
+    false
+}

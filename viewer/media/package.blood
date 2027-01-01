@@ -1,0 +1,10 @@
+Package {
+    name: "opsmedia"
+    src: "."
+    caps: []
+    ffi: Ffi {
+        symbols: ["ops_*"]
+        common: Link { ld_flags: ["--allow-undefined"] }
+    }
+    deps: [Dep { name: "h264", source: .Git { url: "https://github.com/rvben/h264.blood.git", tag: "v0.1.1" } }, Dep { name: "vision", source: .Git { url: "https://github.com/rvben/vision.blood.git", tag: "v0.1.1" } }]
+}

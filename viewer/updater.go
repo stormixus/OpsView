@@ -17,8 +17,6 @@ import (
 	"runtime"
 	"strings"
 	"time"
-
-	wruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 // Version is set at build time via ldflags.
@@ -251,7 +249,6 @@ func (u *Updater) downloadToTemp(client *http.Client, downloadURL string) (strin
 		return "", nil, fmt.Errorf("bad status: %s", resp.Status)
 	}
 
-	totalSize := resp.ContentLength
 	fileName := filepath.Base(downloadURL)
 	tmpPath := filepath.Join(os.TempDir(), fileName)
 
@@ -262,7 +259,7 @@ func (u *Updater) downloadToTemp(client *http.Client, downloadURL string) (strin
 
 	h := sha256.New()
 	buf := make([]byte, 32*1024)
-	var downloaded int64
+
 	for {
 		n, readErr := resp.Body.Read(buf)
 		if n > 0 {
@@ -272,11 +269,7 @@ func (u *Updater) downloadToTemp(client *http.Client, downloadURL string) (strin
 				return "", nil, writeErr
 			}
 			h.Write(buf[:n])
-			downloaded += int64(n)
-			if totalSize > 0 && u.ctx != nil {
-				percent := float64(downloaded) / float64(totalSize) * 100
-				wruntime.EventsEmit(u.ctx, "update-download-progress", percent)
-			}
+
 		}
 		if readErr != nil {
 			if readErr == io.EOF {
@@ -315,12 +308,8 @@ func fetchSignature(client *http.Client, sigURL string) (string, error) {
 func (u *Updater) runInstaller(tmpPath string) (string, error) {
 	switch runtime.GOOS {
 	case "windows":
-		// The NSIS installer requires admin (UAC). exec.Command uses CreateProcess,
-		// which can't elevate ("The requested operation requires elevation"). Launch
-		// it via ShellExecute "runas" (through PowerShell Start-Process) so Windows
-		// shows the UAC prompt and the installer runs elevated.
-		ps := "Start-Process -FilePath '" + tmpPath + "' -Verb RunAs"
-		cmd := exec.Command("powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps)
+		// Per-user installer. No elevation is needed.
+		cmd := exec.Command(tmpPath)
 		if err := cmd.Start(); err != nil {
 			return "", err
 		}

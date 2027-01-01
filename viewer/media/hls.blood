@@ -1,0 +1,69 @@
+namespace opsmedia
+
+// Line kind in high 32 bits. For tag attributes the low bits locate the URI.
+@export("ops_line")
+pub fn line(bytes: [u8]) -> u64 {
+    if bytes.len() == 0 || bytes.len() > 65535 { return 0 }
+    let s = std.text.from_utf8_slice(bytes) ?? ""
+    if s.is_empty() { return 0 }
+    if !s.starts_with("#") { return 1 << 32 }
+    if s.starts_with("#EXT-X-STREAM-INF:") { return 2 << 32 }
+    if s.starts_with("#EXT-X-MEDIA-SEQUENCE:") {
+        let seq = std.num.parse_u64(s[22..s.len()]) ?? std.u64.MAX
+        if seq > 0xffffffff { return 0 }
+        return (3 << 32) | seq
+    }
+    if s.starts_with("#EXT-X-KEY:") || s.starts_with("#EXT-X-BYTERANGE:") { return 7 << 32 }
+    let init = s.starts_with("#EXT-X-MAP:")
+    if !init && !s.starts_with("#EXT-X-PART:") { return 0 }
+    let start = (s.find("URI=\"") ?? s.len()) + 5
+    if start >= s.len() { return 0 }
+    let end = s.find_from("\"", start) ?? s.len()
+    if end == s.len() || start == end { return 0 }
+    let kind: u64 = if init { 4 } else if s.contains("INDEPENDENT=YES") { 5 } else { 6 }
+    (kind << 32) | (start << 16) | end
+}
+
+// OpsView gohlslib emits one video track, an explicit data offset, durations
+// and sizes in each trun. A complete segment may concatenate many moof/mdat pairs.
+@export("ops_unit")
+pub fn unit(d: [u8], index: u32) -> u64 {
+    if d.len() > 16777216 { return 0 }
+    let pos: u64 = 0
+    let k = index.to_u64()
+    while pos < d.len() {
+        let moof = box_at(d, pos, d.len(), 0x6d6f6f66)
+        if moof == 0 { return 0 }
+        let traf = child(d, moof, 0, 0x74726166)
+        let trun = child(d, traf, 0, 0x7472756e)
+        let data = box_at(d, (moof >> 32) + (moof & 0xffffffff), d.len(), 0x6d646174)
+        if data == 0 || (trun & 0xffffffff) < 12 { return 0 }
+        pos = (data >> 32) + (data & 0xffffffff)
+        let at = trun >> 32
+        let flags = std.bytes.load_u32_be(d, at) & 0xffffff
+        let count = std.bytes.load_u32_be(d, at+4).to_u64()
+        if (flags & 0x301) != 0x301 || count == 0 || count > 1024 { return 0 }
+        if k >= count {
+            k -= count
+            continue
+        }
+        let stride: u64 = 8 + ((flags >> 10) & 1).to_u64()*4 + ((flags >> 11) & 1).to_u64()*4
+        let skip: u64 = 12 + ((flags >> 2) & 1).to_u64()*4
+        if skip + stride*count > (trun & 0xffffffff) { return 0 }
+        let off = (moof >> 32) - 8 + std.bytes.load_u32_be(d, at+8).to_u64()
+        if off != (data >> 32) { return 0 }
+        for i in 0..count {
+            let n = std.bytes.load_u32_be(d, at+skip+stride*i+4).to_u64()
+            if n == 0 || off+n > pos { return 0 }
+            if i == k { return (off << 32) | n }
+            off += n
+        }
+    }
+    0
+}
+
+test "HLS skips speculative preload and reads media sequence" {
+    assert line(std.bytes.of_str("#EXT-X-MEDIA-SEQUENCE:123")) == ((3 << 32) | 123)
+    assert line(std.bytes.of_str("#EXT-X-PRELOAD-HINT:TYPE=PART")) == 0
+    assert line(std.bytes.of_str("#EXT-X-PART:URI=\"a.mp4\",INDEPENDENT=YES")) >> 32 == 5
+}

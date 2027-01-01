@@ -1,0 +1,288 @@
+namespace opswall
+
+priv fn short_title(name: str, limit: u64) -> str {
+    if name.len() <= limit { return name.clone() }
+    let title = name[0..name.floor_char_boundary(limit)].clone()
+    title.push("…")
+    move title
+}
+
+priv fn toolbar(s: Wall, mut v: ui.View<Msg>) {
+    v.row("toolbar",ui.Box { h:ui.Sizing.fixed(68.0), pad:ui.Insets.xy(18.0,0.0),gap:7.0,align:.Center,style:bg(mut v,0x131d2b,0.0) }) { mut v =>
+        v.spacer("traffic",ui.Sizing.fixed(65.0),.Hug)
+        if v.width() > 760.0 {
+            brand(s,mut v)
+            v.spacer("brandend",ui.Sizing.fixed(18.0),.Hug)
+        }
+        if !s.standalone {
+        if !s.local { select_button(mut v,"tab","데스크톱",0,s.tab) }
+        select_button(mut v,"tab","CCTV",1,s.tab)
+        if !s.local { select_button(mut v,"tab","혼합",2,s.tab) }
+        } else { act(mut v,"disconnect","스트림 닫기",false) }
+        fill(mut v)
+        if v.width() > 940.0 { ink(mut v,"●   ${short_title(s.host,30)}",0x67d6be,13.0,true) }
+        act(mut v,"compact","몰입",false)
+        act(mut v,"full","전체 화면",false)
+        act(mut v,"settings","설정",false)
+    }
+}
+
+priv fn choices(s: Wall, mut v: ui.View<Msg>) {
+    v.row("filters",ui.Box { h:ui.Sizing.fixed(54.0),align:.Center,pad:ui.Insets.xy(14.0,0.0),gap:5.0 }) { mut v =>
+        if s.local { act(mut v,"addForm","+ DVR 추가",false) }
+        if !s.ids.is_empty() {
+            if s.ids.len() > 1 { act(mut v,"prevDVR","‹",false) }
+            for i in 0..s.ids.len() {
+                if s.dvr == s.ids[i] { ink(mut v,short_title(s.names[i],22),0xe2eaf5,14.0,true) }
+            }
+            if s.ids.len() > 1 { act(mut v,"nextDVR","›",false) }
+        }
+        fill(mut v)
+        if !s.local {
+            select_button(mut v,"mode","WebRTC",0,s.mode)
+            select_button(mut v,"mode","WS",1,s.mode)
+            select_button(mut v,"mode","HLS",2,s.mode)
+        }
+        if v.width() > 760.0 {
+            v.spacer("gap",ui.Sizing.fixed(12.0),.Hug)
+            for i in 1..7 { select_button(mut v,"count","${i*i}",i*i,s.count) }
+        } else { act(mut v,"size","${s.count} 분할",false) }
+    }
+}
+
+priv fn picture(mut v: ui.View<Msg>, tile: Tile, w: f32, h: f32) {
+    if tile.image.is_none() || tile.last == 0 {
+        ink(mut v,"영상 대기 중",0x75899e,12.0,false)
+    } else {
+        let iw = std.f32.max(1.0,std.f32.min(w,h*tile.ratio))
+        v.image("picture",ui.Size { w:iw,h:iw/tile.ratio },tile.image)
+    }
+}
+
+priv fn camera(s: Wall, mut v: ui.View<Msg>, i: u64, w: f32, h: f32) {
+    let t = s.tiles[i]
+    let transport = if t.source == 2 { "WebRTC" } else if t.source == 3 { "RTSP" } else if t.source == 1 { "HLS" } else { "WS" }
+    v.stack("camera$i",ui.Box { w:ui.Sizing.fixed(w),h:ui.Sizing.fixed(h),style:bg(mut v,0x070c13,0.0) }) { mut v =>
+        v.col("video",ui.Box { h:.Fill,align:.Center,justify:.Center }) { mut v =>
+            if t.last == 0 || t.image.is_none() { ink(mut v,"영상 대기 중",0x75899e,12.0,false) }
+            else { v.image("picture",cover(w,h,t.ratio),t.image) }
+        }
+        if w >= 48.0 && h >= 30.0 {
+            let pill = v.style(ui.Style { bg:.Some(ui.Color.from_rgb(0x030810,0.68)),radius:5.0,clip_children:true })
+            let badge = ui.Box { w:.Hug,h:ui.Sizing.fixed(21.0),pad:ui.Insets.xy(6.0,0.0),gap:5.0,align:.Center,style:pill }
+            v.col("overlay",ui.Box { h:.Fill,justify:.End,pad:ui.Insets.all(5.0) }) { mut v =>
+                v.row("caption",ui.Box { align:.Center }) { mut v =>
+                    v.row("name",ui.Box { max_w:w-(if w >= 260.0 { 105.0 } else if w >= 120.0 { 60.0 } else { 10.0 }),..badge }) { mut v =>
+                        ink(mut v,"CH ${t.channel}",0xffffff,11.0,true)
+                        if s.detect && t.motion { ink(mut v,"●",0xffab5c,11.0,true) }
+                        if w >= 145.0 && i < s.channels.len() {
+                            let room = w - (if w >= 260.0 { 158.0 } else { 118.0 })
+                            let name = s.channels[i]
+                            let font = ui.Font { size_pt:11.0,face:ui.FACE_REGULAR,explicit_face:true }
+                            if v.measure_text(name,font) <= room { ink(mut v,name,0xf0f4fa,11.0,false) }
+                            else { ink(mut v,short_title(name,((room-11.0)/8.0).to_u64()),0xf0f4fa,11.0,false) }
+                        }
+                    }
+                    fill(mut v)
+                    if w >= 120.0 && t.last > 0 {
+                        v.row("stats",badge) { mut v =>
+                            if w >= 260.0 && t.fps > 0 { ink(mut v,"${t.fps} fps",0xe2eaf5,10.0,false) }
+                            ink(mut v,transport,0x65f2ce,10.0,true)
+                        }
+                    }
+                }
+            }
+        }
+        v.on_click(.Pick { index:i })
+    }
+}
+
+priv fn cover(w: f32, h: f32, ratio: f32) -> ui.Size {
+    let width = std.f32.max(w,h*ratio)
+    ui.Size { w:width,h:width/ratio }
+}
+
+priv fn columns_in_row(n: u64, rows: u64, r: u64) -> u64 {
+    n/rows + (if r < n%rows { 1u64 } else { 0u64 })
+}
+
+// Distribute remainder pixels without leaving a strip at the right or bottom.
+priv fn span_px(size: f32, count: u64, index: u64) -> f32 {
+    let step = (size+1.0)/count.to_f32()
+    std.f32.max(1.0,((index+1).to_f32()*step).round()-(index.to_f32()*step).round()-1.0)
+}
+
+// Minimize the mean fraction lost to center cropping across all channels.
+priv fn grid_rows(tiles: Vec<Tile>, width: f32, height: f32) -> u64 {
+    let n = tiles.len()
+    let best: u64 = 1
+    let loss = n.to_f32()+1.0
+    for rows in 1..=n {
+        let h = std.f32.max(1.0,(height+1.0)/rows.to_f32()-1.0)
+        let cost: f32 = 0.0
+        let i: u64 = 0
+        for r in 0..rows {
+            let cols = columns_in_row(n,rows,r)
+            let w = std.f32.max(1.0,(width+1.0)/cols.to_f32()-1.0)
+            for _ in 0..cols {
+                let natural = h*tiles[i].ratio
+                cost += 1.0-std.f32.min(w,natural)/std.f32.max(w,natural)
+                i += 1
+            }
+        }
+        if cost < loss { best = rows; loss = cost }
+    }
+    best
+}
+
+priv fn cameras(s: Wall, mut v: ui.View<Msg>, width: f32, height: f32) {
+    let single = s.focus < s.tiles.len()
+    let n = if single { 1 } else { s.tiles.len() }
+    if n == 0 {
+        v.col("empty",ui.Box { h:.Fill,align:.Center,justify:.Center,gap:12.0 }) { mut v =>
+            ink(mut v,"표시할 채널이 없습니다",0xb3c3d4,18.0,true)
+            if s.local { act(mut v,"addForm","DVR 추가",true) }
+            else { ink(mut v,"에이전트의 DVR 설정을 확인하세요",0x849bb4,13.0,false) }
+        }
+        return
+    }
+    let rows = if single { 1u64 } else { grid_rows(s.tiles,width,height) }
+    v.col("grid",ui.Box { w:ui.Sizing.fixed(width),h:ui.Sizing.fixed(height),gap:1.0 }) { mut v =>
+        for r in 0..rows {
+            let cols = columns_in_row(n,rows,r)
+            let first = r*(n/rows)+std.num.min(r,n%rows)
+            let h = span_px(height,rows,r)
+            v.row("row$r",ui.Box { gap:1.0,h:ui.Sizing.fixed(h) }) { mut v =>
+                for c in 0..cols {
+                    camera(s,mut v,if single { s.focus } else { first+c },span_px(width,cols,c),h)
+                }
+            }
+        }
+    }
+}
+
+priv fn footer(s: Wall, mut v: ui.View<Msg>) {
+    let live: u64 = 0
+    let fallback: u64 = 0
+    let pending: u64 = 0
+    let unanswered: u64 = 0
+    for i in 0..s.tiles.len() {
+        if s.mode == 0 && !s.local && !s.standalone {
+            if s.tiles[i].unanswered { unanswered += 1 }
+            if !s.tiles[i].peer_failed && (s.tiles[i].source != 2 || s.tiles[i].last == 0) { pending += 1 }
+        }
+        if s.tiles[i].last > 0 {
+            live += 1
+            if s.mode != 1 && !s.local && s.tiles[i].source == 0 { fallback += 1 }
+        }
+    }
+    v.row("bottom",ui.Box { h:ui.Sizing.fixed(46.0),align:.Center,gap:7.0,pad:ui.Insets.xy(14.0,0.0) }) { mut v =>
+        if s.compact { act(mut v,"compact","복귀",false) }
+        if s.tab == 2 {
+            act(mut v,"layout",if s.vertical { "좌우 배치" } else { "상하 배치" },false)
+            act(mut v,"swap","위치 교환",false)
+        }
+        if s.tab != 0 {
+            ink(mut v,"LIVE   $live / ${s.tiles.len()}",0x60dcc8,12.0,true)
+            if pending > 0 { ink(mut v,"WebRTC 연결 중  $pending",0x9fc6fc,12.0,false) }
+            else if unanswered > 0 { ink(mut v,"WebRTC 응답 없음  $unanswered  ·  WS 재생  $fallback",0xf7c78d,12.0,false) }
+            else if fallback > 0 { ink(mut v,"WS 전환  $fallback",0xf7c78d,12.0,false) }
+            if s.focus < s.tiles.len() {
+                act(mut v,"back","그리드",false)
+                if s.detect {
+                    let roi = match s.tiles[s.focus].roi { 1 => "왼쪽", 2 => "오른쪽", 3 => "위", 4 => "아래", _ => "전체" }
+                    act(mut v,"roi","감지 영역  ·  $roi",false)
+                }
+                if s.local {
+                    act(mut v,"channel","채널 설정",false)
+                    for k in ["left","up","down","right","in","out","stop"] { act(mut v,k,k,false) }
+                }
+            }
+        }
+        if !s.status.is_empty() { ink(mut v,s.status,0xf7c78d,12.0,false) }
+        fill(mut v)
+        if s.tab != 0 && s.total > s.count {
+            if s.page > 0 { select_button(mut v,"page","이전",s.page-1,s.page) }
+            ink(mut v,"${s.page+1} / ${(s.total+s.count-1)/s.count}",0xe8f2fb,12.0,true)
+            if (s.page+1)*s.count < s.total { select_button(mut v,"page","다음",s.page+1,s.page) }
+        } else if s.tab != 0 && v.width() > 820.0 { ink(mut v,"타일 클릭으로 확대   ·   Esc 복귀",0x90a4bc,12.0,false) }
+    }
+}
+
+priv fn dashboard(s: Wall, mut v: ui.View<Msg>) {
+    let width = std.f32.max(1.0,v.width())
+    if s.compact && s.tab == 1 {
+        let height = std.f32.max(1.0,v.height())
+        v.stack("wall",ui.Box.fill()) { mut v =>
+            cameras(s,mut v,width,height)
+            v.row("restore",ui.Box { justify:.End,pad:ui.Insets.all(6.0) }) { mut v =>
+                act(mut v,"compact","복귀",false)
+            }
+        }
+        return
+    }
+    let top:f32 = if s.compact { 32.0 } else if s.tab == 0 || s.standalone { 68.0 } else { 122.0 }
+    let height = std.f32.max(1.0,v.height()-top-46.0)
+    if s.compact { v.spacer("bar",.Hug,ui.Sizing.fixed(32.0)) }
+    else {
+        toolbar(s,mut v)
+        if s.tab != 0 && !s.standalone { choices(s,mut v) }
+    }
+    let box = ui.Box { h:ui.Sizing.fixed(height),gap:6.0 }
+    if s.tab == 2 && s.vertical {
+        v.col("workspaceV",box) { mut v => panes(s,mut v,width,height,true) }
+    } else {
+        v.row("workspace",box) { mut v => panes(s,mut v,width,height,false) }
+    }
+    footer(s,mut v)
+}
+
+priv fn panes(s: Wall, mut v: ui.View<Msg>, width: f32, height: f32, vertical: bool) {
+    let split = s.tab == 2
+    let w = if split && !vertical { width*0.56 } else { width }
+    let h = if split && vertical { height*0.54 } else { height }
+    for i in 0..2 {
+        if (i == 0) != s.swap {
+            if s.tab != 1 {
+                v.col("desktop",ui.Box { w:ui.Sizing.fixed(w),h:ui.Sizing.fixed(h),align:.Center,justify:.Center,style:bg(mut v,0x050a10,8.0) }) { mut v =>
+                    picture(mut v,s.desktop,w,h)
+                }
+            }
+        } else if s.tab != 0 {
+            cameras(s,mut v,if split && !vertical { width-w-6.0 } else { width },if split && vertical { height-h-6.0 } else { height })
+        }
+    }
+}
+
+test "camera cover preserves aspect with minimal crop" {
+    let wide = cover(320.0,120.0,2.0)
+    let tall = cover(100.0,150.0,2.0)
+    assert wide.w == 320.0 && wide.h == 160.0
+    assert tall.w == 300.0 && tall.h == 150.0
+}
+
+test "grid follows viewport and stream aspect" {
+    let tiles = Vec.filled(16,Tile {ratio:2.0})
+    assert grid_rows(tiles,1280.0,640.0) == 4
+    assert grid_rows(tiles,640.0,1280.0) == 8
+    assert grid_rows(tiles,1600.0,200.0) == 2
+    assert grid_rows(Vec.filled(5,Tile {ratio:2.0}),1000.0,400.0) == 2
+}
+
+test "uneven rows cover every pixel and every camera exactly once" {
+    for n in 1..=36 {
+        let rows = grid_rows(Vec.filled(n,Tile {ratio:2.0}),721.0,633.0)
+        let total: u64 = 0
+        let height: f32 = 0.0
+        for r in 0..rows {
+            height += span_px(633.0,rows,r)+1.0
+            let cols = columns_in_row(n,rows,r)
+            let width: f32 = 0.0
+            for c in 0..cols { width += span_px(721.0,cols,c)+1.0 }
+            assert width == 722.0
+            assert total == r*(n/rows)+std.num.min(r,n%rows)
+            total += cols
+        }
+        assert total == n && height == 634.0
+    }
+}

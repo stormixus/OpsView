@@ -3,46 +3,16 @@ name: Release
 on:
   push:
     tags:
-      - "v*"
+      - "viewer-v0.18.6*"
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 env:
   GO_VERSION: "1.25"
 
 jobs:
-  build-agent:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache-dependency-path: agent/go.sum
-
-      - name: Build agent (windows/amd64)
-        shell: bash
-        run: |
-          cd agent
-          TAG="${{ github.event.release.tag_name || github.ref_name }}"
-          GOOS=windows GOARCH=amd64 CGO_ENABLED=1 go build -ldflags="-s -w -H windowsgui -X main.Version=${TAG}" -o opsview-agent.exe .
-
-      - name: Build installer
-        shell: pwsh
-        run: |
-          $tag = "${{ github.event.release.tag_name || github.ref_name }}" -replace '^v', ''
-          & 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' "/DMyAppVersion=$tag" agent\installer.iss
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: opsview-agent-windows-amd64
-          path: agent/opsview-agent-setup.exe
-
   build-viewer:
-    if: github.ref_name != 'v0.18.6'
     strategy:
       fail-fast: false
       matrix:
@@ -51,17 +21,10 @@ jobs:
             goos: windows
             goarch: amd64
             artifact: opsview-viewer-windows-amd64
-            wails_flags: "-nsis"
-          - os: ubuntu-22.04
-            goos: linux
-            goarch: amd64
-            artifact: opsview-viewer-linux-amd64
-            wails_flags: ""
           - os: macos-latest
             goos: darwin
             goarch: arm64
             artifact: opsview-viewer-darwin-arm64
-            wails_flags: ""
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -71,84 +34,31 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: viewer/go.sum
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-
-      - name: Install Wails
-        run: go install github.com/wailsapp/wails/v2/cmd/wails@latest
-
-      - name: Install NSIS
-        if: matrix.goos == 'windows'
-        shell: pwsh
-        run: |
-          choco install nsis -y
-          echo "C:\Program Files (x86)\NSIS" | Out-File -FilePath $env:GITHUB_PATH -Append
-
-      - name: Install Linux dependencies
-        if: matrix.goos == 'linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.0-dev
-
-      - name: Generate app icons
-        if: matrix.goos != 'windows'
+      - name: Install Blood
         shell: bash
-        run: |
-          python3 -m venv .venv-icons
-          if [ -d ".venv-icons/Scripts" ]; then
-            .venv-icons/Scripts/pip install cairosvg pillow
-          else
-            .venv-icons/bin/pip install cairosvg pillow
-          fi
-          ./scripts/generate_icons.sh
-
+        run: bash viewer/native/install-ci.sh ${{ matrix.goos }}
       - name: Build viewer
         shell: bash
         run: |
           cd viewer
-          mkdir -p build && cp appicon.png build/appicon.png
-          TAG="${{ github.event.release.tag_name || github.ref_name }}"
-          wails build ${{ matrix.wails_flags }} -platform ${{ matrix.goos }}/${{ matrix.goarch }} -ldflags "-X main.Version=$TAG"
-
-      - name: Download Real-ESRGAN
-        shell: bash
-        run: |
-          ESRGAN_VER="20220424"
-          case "${{ matrix.goos }}" in
-            darwin)  ESRGAN_OS="macos" ;;
-            windows) ESRGAN_OS="windows" ;;
-            linux)   ESRGAN_OS="ubuntu" ;;
-          esac
-          curl -L "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-${ESRGAN_VER}-${ESRGAN_OS}.zip" -o esrgan.zip
-          mkdir -p esrgan esrgan-tmp
-          if command -v unzip >/dev/null 2>&1; then
-            unzip -o esrgan.zip -d esrgan-tmp
-          else
-            powershell.exe -NoProfile -Command "Expand-Archive -Force -Path 'esrgan.zip' -DestinationPath 'esrgan-tmp'"
+          export VERSION="v0.18.6"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            for plist in native/Info.plist native/UI.plist; do
+              plutil -replace CFBundleVersion -string 0.18.6 "$plist"
+              plutil -insert CFBundleShortVersionString -string 0.18.6 "$plist"
+            done
           fi
-          cp esrgan-tmp/realesrgan-ncnn-vulkan* esrgan/ || true
-          cp -r esrgan-tmp/models esrgan/
-          rm -rf esrgan-tmp esrgan.zip
-
+          bash native/build.sh ${{ matrix.goos }}
       - name: Package viewer (Windows)
         if: matrix.goos == 'windows'
         shell: pwsh
         run: |
+          $version = "v0.18.6" -replace '^v', ''
+          & 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' "/DMyAppVersion=$version" viewer\installer.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Copy-Item "viewer/build/bin/opsview-viewer-amd64-installer.exe" "${{ matrix.artifact }}-setup.exe"
-          New-Item -ItemType Directory -Force -Path dist-esrgan/esrgan | Out-Null
-          Copy-Item -Recurse esrgan/* dist-esrgan/esrgan/
-          Compress-Archive -Path dist-esrgan/esrgan -DestinationPath "${{ matrix.artifact }}-esrgan.zip"
-
-      - name: Bundle Real-ESRGAN into app (macOS)
-        if: matrix.goos == 'darwin'
-        run: |
-          mkdir -p "viewer/build/bin/opsview-viewer.app/Contents/Resources/esrgan"
-          cp esrgan/realesrgan-ncnn-vulkan "viewer/build/bin/opsview-viewer.app/Contents/Resources/esrgan/"
-          cp -r esrgan/models "viewer/build/bin/opsview-viewer.app/Contents/Resources/esrgan/"
-
       - name: Import signing certificate
-        if: matrix.goos == 'darwin' && env.HAS_CERT == 'true'
+        if: matrix.goos == 'darwin'
         env:
           HAS_CERT: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 != '' }}
         run: |
@@ -163,14 +73,9 @@ jobs:
           rm cert.p12
 
       - name: Sign app
-        if: matrix.goos == 'darwin' && env.HAS_CERT == 'true'
-        env:
-          HAS_CERT: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 != '' }}
+        if: matrix.goos == 'darwin'
         run: |
-          # Sign third-party esrgan binary first
-          codesign --force --options runtime \
-            --sign "${{ secrets.APPLE_SIGNING_IDENTITY }}" \
-            viewer/build/bin/opsview-viewer.app/Contents/Resources/esrgan/realesrgan-ncnn-vulkan
+          codesign --force --options runtime --sign "${{ secrets.APPLE_SIGNING_IDENTITY }}" viewer/build/bin/opsview-viewer.app/Contents/MacOS/OpsView.app
           # Sign the entire app bundle
           codesign --deep --force --options runtime \
             --sign "${{ secrets.APPLE_SIGNING_IDENTITY }}" \
@@ -178,7 +83,7 @@ jobs:
             viewer/build/bin/opsview-viewer.app
 
       - name: Notarize app
-        if: matrix.goos == 'darwin' && env.HAS_CERT == 'true'
+        if: matrix.goos == 'darwin'
         env:
           HAS_CERT: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 != '' }}
         run: |
@@ -203,183 +108,23 @@ jobs:
             ${{ matrix.artifact }}.dmg
           rm -rf dmg-stage
 
-      - name: Package viewer (Linux)
-        if: matrix.goos == 'linux'
-        run: |
-          cd viewer/build/bin
-          mkdir -p esrgan
-          cp ../../../esrgan/realesrgan-ncnn-vulkan esrgan/
-          chmod +x esrgan/realesrgan-ncnn-vulkan
-          cp -r ../../../esrgan/models esrgan/
-          tar czf ../../../${{ matrix.artifact }}.tar.gz opsview-viewer esrgan/
 
+      - name: Sign viewer update
+        shell: bash
+        env:
+          ED25519_UPDATE_PRIVATE_KEY: ${{ secrets.ED25519_UPDATE_PRIVATE_KEY }}
+        run: |
+          set -eu
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            file=opsview-viewer-darwin-arm64.dmg
+          else
+            file=opsview-viewer-windows-amd64-setup.exe
+          fi
+          go run ./viewer/cmd/updatesign sign "$file"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
           path: |
-            ${{ matrix.artifact }}-setup.exe
-            ${{ matrix.artifact }}-esrgan.zip
-            ${{ matrix.artifact }}.dmg
-            ${{ matrix.artifact }}.tar.gz
-
-      - name: Cleanup keychain
-        if: matrix.goos == 'darwin' && always()
-        run: security delete-keychain build.keychain-db 2>/dev/null || true
-
-  build-android:
-    if: github.ref_name != 'v0.18.6'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
-
-      - name: Set up Android SDK
-        shell: bash
-        run: |
-          SDKMGR=$(command -v sdkmanager || find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1)
-          if [ -z "$SDKMGR" ]; then
-            echo "sdkmanager not found under ${ANDROID_HOME:-/usr/local/lib/android/sdk}" >&2
-            exit 1
-          fi
-          yes | "$SDKMGR" --licenses >/dev/null 2>&1 || true
-          "$SDKMGR" "platforms;android-34" "build-tools;34.0.0" "platform-tools"
-
-      - name: Set version from tag
-        shell: bash
-        run: |
-          TAG="${{ github.event.release.tag_name || github.ref_name }}"
-          echo "APP_VERSION=${TAG#v}" >> "$GITHUB_ENV"
-
-      - name: Build APK
-        shell: bash
-        working-directory: android
-        env:
-          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          if [ -n "$KS_B64" ]; then
-            echo "$KS_B64" | base64 --decode > release.keystore
-            ./gradlew :app:assembleRelease \
-              -Pandroid.injected.signing.store.file="$PWD/release.keystore" \
-              -Pandroid.injected.signing.store.password="$KS_PASS" \
-              -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
-              -Pandroid.injected.signing.key.password="$KEY_PASS"
-            cp app/build/outputs/apk/release/app-release.apk "../opsview-android-${APP_VERSION}.apk"
-          else
-            echo "::warning::ANDROID_KEYSTORE_BASE64 not set; building unsigned debug APK."
-            ./gradlew :app:assembleDebug
-            cp app/build/outputs/apk/debug/app-debug.apk "../opsview-android-${APP_VERSION}-unsigned.apk"
-          fi
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: opsview-android
-          path: opsview-android-*.apk
-
-  build-relay-docker:
-    if: github.ref_name != 'v0.18.6'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Log in to GHCR
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Extract tag
-        id: tag
-        run: echo "version=${{ github.event.release.tag_name || github.ref_name }}" >> "$GITHUB_OUTPUT"
-
-      - name: Build and push relay image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: relay/Dockerfile
-          platforms: linux/amd64
-          push: true
-          build-args: |
-            VERSION=${{ steps.tag.outputs.version }}
-          tags: |
-            ghcr.io/${{ github.repository_owner }}/opsview-relay:${{ steps.tag.outputs.version }}
-            ghcr.io/${{ github.repository_owner }}/opsview-relay:latest
-
-  release:
-    needs: [build-agent, build-viewer, build-android]
-    if: >-
-      always() && !cancelled() && needs.build-agent.result == 'success' &&
-      (github.ref_name == 'v0.18.6' ||
-       (needs.build-viewer.result == 'success' && needs.build-android.result == 'success'))
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version: ${{ env.GO_VERSION }}
-
-      - uses: actions/download-artifact@v4
-        with:
-          path: artifacts
-          pattern: opsview-*
-          merge-multiple: true
-
-      # Sign update assets so the viewer auto-updater can verify them (C-3).
-      # Requires the ED25519_UPDATE_PRIVATE_KEY repo secret (see docs/BUILD.md).
-      # If unset, signing is skipped and the fail-closed updater refuses to
-      # install — generate a keypair before relying on auto-update.
-      - name: Sign update assets (Ed25519)
-        if: env.HAS_UPDATE_KEY == 'true'
-        env:
-          HAS_UPDATE_KEY: ${{ secrets.ED25519_UPDATE_PRIVATE_KEY != '' }}
-          ED25519_UPDATE_PRIVATE_KEY: ${{ secrets.ED25519_UPDATE_PRIVATE_KEY }}
-        shell: bash
-        run: |
-          shopt -s nullglob
-          files=(artifacts/*.dmg artifacts/*-setup.exe artifacts/*.tar.gz)
-          if [ ${#files[@]} -eq 0 ]; then
-            echo "no update assets to sign"; exit 0
-          fi
-          go run ./viewer/cmd/updatesign sign "${files[@]}"
-
-      - name: Warn if update signing key is missing
-        if: env.HAS_UPDATE_KEY != 'true'
-        env:
-          HAS_UPDATE_KEY: ${{ secrets.ED25519_UPDATE_PRIVATE_KEY != '' }}
-        run: echo "::warning::ED25519_UPDATE_PRIVATE_KEY not set; release assets are unsigned and the viewer auto-updater (fail-closed) will refuse to install them."
-
-      - name: Require signed agent installer
-        if: github.ref_name == 'v0.18.6'
-        run: |
-          test -s artifacts/opsview-agent-setup.exe
-          test -s artifacts/opsview-agent-setup.exe.sig
-
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ github.event.release.tag_name || github.ref_name }}
-          generate_release_notes: true
-          draft: ${{ github.ref_name == 'v0.18.6' }}
-          body: |
-            Windows agent update for OpsView camera WebRTC signaling and H.264 streaming.
-            Requires a compatible relay and viewer. Existing WS playback remains available.
-            Desktop viewer and Android builds remain available in v0.18.5.
-          append_body: true
-          files: |
-            artifacts/*.dmg
-            artifacts/*-setup.exe
-            artifacts/*.tar.gz
-            artifacts/*.zip
-            artifacts/*.sig
-            artifacts/*.apk
+            opsview-viewer-*.dmg*
+            opsview-viewer-*-setup.exe*
+          if-no-files-found: error

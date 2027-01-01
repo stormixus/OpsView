@@ -1,0 +1,205 @@
+namespace opswall
+
+// RFC 3550 header and RFC 6184 non-interleaved H.264. The Pion receiver
+// forwards decrypted RTP datagrams, including CSRC, extensions and padding.
+priv struct Access {
+    bytes: Vec<u8> = []
+    fragment: u64 = 0
+    header: u8 = 0
+    stamp: u32 = 0
+    damaged: bool = false
+}
+
+priv fn Access.clear(mut a: Access) {
+    a.bytes.clear()
+    a.fragment = 0
+    a.damaged = false
+}
+
+priv fn append_bytes(mut dst: Vec<u8>, src: [u8]) {
+    let at = dst.len()
+    dst.resize_u8(at + src.len(), 0)
+    dst.copy_from_slice(at, src, 0, src.len())
+}
+
+priv fn Access.nal(mut a: Access, n: [u8]) -> bool {
+    if n.len() == 0 || n[0] >= 128 || (n[0] & 31) == 0 || (n[0] & 31) >= 24 { return false }
+    let at = a.bytes.len()
+    if at + 4 + n.len() > 4194304 { return false }
+    a.bytes.resize_u8(at+4, 0)
+    std.bytes.store_u32_be_slice(mut a.bytes, at, n.len().to_u32())
+    append_bytes(mut a.bytes, n)
+    true
+}
+
+priv fn Access.payload(mut a: Access, p: [u8]) -> bool {
+    if p.len() == 0 || p[0] >= 128 { return false }
+    let kind = p[0] & 31
+    if kind == 28 {
+        // FU-A: reserve four AVCC length bytes until the last fragment.
+        if p.len() < 3 || (p[1] & 32) != 0 || a.bytes.len()+p.len()+3 > 4194304 { return false }
+        let typ = p[1] & 31
+        if typ == 0 || typ >= 24 { return false }
+        let head = (p[0] & 96) | typ
+        let end = (p[1] & 64) != 0
+        if (p[1] & 128) != 0 {
+            if end || a.fragment != 0 { return false }
+            a.fragment = a.bytes.len()+4
+            a.bytes.resize_u8(a.fragment, 0)
+            a.header = head
+            a.bytes.push(head)
+        } else if a.fragment == 0 || a.header != head { return false }
+        append_bytes(mut a.bytes, p[2..p.len()])
+        if end {
+            let n = a.bytes.len()-a.fragment
+            std.bytes.store_u32_be_slice(mut a.bytes, a.fragment-4, n.to_u32())
+            a.fragment = 0
+        }
+        return true
+    }
+    if a.fragment != 0 { return false }
+    if kind != 24 { return a.nal(p) }
+    // STAP-A: each NAL has its own big-endian 16-bit length.
+    let at: u64 = 1
+    if p.len() == 1 { return false }
+    while at < p.len() {
+        if at+2 > p.len() { return false }
+        let n = std.bytes.load_u16_be(p,at).to_u64()
+        at += 2
+        if at+n > p.len() || !a.nal(p[at..at+n]) { return false }
+        at += n
+    }
+    true
+}
+
+priv fn Access.packet(mut a: Access, p: [u8]) -> bool {
+    if p.len() < 12 || (p[0] >> 6) != 2 { return false }
+    let start = 12 + (p[0] & 15).to_u64()*4
+    if (p[0] & 16) != 0 {
+        if start+4 > p.len() { return false }
+        start += 4 + std.bytes.load_u16_be(p,start+2).to_u64()*4
+    }
+    let end = p.len()
+    if (p[0] & 32) != 0 {
+        let pad = p[end-1].to_u64()
+        if pad == 0 || pad > end { return false }
+        end -= pad
+    }
+    if start >= end || !a.payload(p[start..end]) { return false }
+    (p[1] & 128) == 0 || a.fragment == 0
+}
+
+priv struct Stream {
+    unit: Access = Access {}
+    pending: Vec<Vec<u8>> = []
+    next: u64 = 0
+    source: u32 = 0
+}
+
+priv fn sequence(p: [u8]) -> u64 { std.bytes.load_u16_be(p,2).to_u64() }
+
+priv fn Stream.consume(mut s: Stream, mut d: h264.Decoder, p: [u8]) -> bool {
+    s.next = (sequence(p)+1) & 65535
+    let stamp = std.bytes.load_u32_be(p,4)
+    if stamp != s.unit.stamp {
+        if s.unit.bytes.len() != 0 { d.reset() }
+        s.unit.clear()
+        s.unit.stamp = stamp
+    }
+    if s.unit.damaged { return false }
+    if !s.unit.packet(p) {
+        s.unit.damaged = true
+        d.reset()
+        return false
+    }
+    if (p[1] & 128) == 0 { return false }
+    let ready = d.decode(s.unit.bytes) ?? false
+    s.unit.clear()
+    ready
+}
+
+// At most 31 out-of-order packets per camera. Old or duplicate sequence
+// numbers are ignored. After loss, flush partial data and wait for recovery.
+priv fn receive_rtp(mut s: Stream, mut d: h264.Decoder, p: [u8]) -> bool {
+    if p.len() < 12 || p.len() > 2048 || (p[0] >> 6) != 2 { return false }
+    let src = std.bytes.load_u32_be(p,8)
+    let seq = sequence(p)
+    if s.pending.len() == 0 || src != s.source {
+        s.source = src
+        s.next = seq
+        s.unit.clear()
+        d.reset()
+        s.pending.clear()
+        for _ in 0..32 { s.pending.push([]) }
+    }
+    let ahead = (seq+65536-s.next) & 65535
+    if ahead >= 32768 { return false }
+    if ahead >= 32 {
+        for i in 0..32 { s.pending[i].clear() }
+        s.unit.clear()
+        s.unit.stamp = std.bytes.load_u32_be(p,4)
+        s.unit.damaged = true
+        s.next = (seq+1) & 65535
+        d.reset()
+        return false
+    }
+    if ahead != 0 {
+        let ix = seq & 31
+        if s.pending[ix].len() == 0 { append_bytes(mut s.pending[ix], p) }
+        return false
+    }
+    let ready = s.consume(mut d,p)
+    while s.pending[s.next & 31].len() != 0 {
+        let ix = s.next & 31
+        let saved = s.pending[ix].clone()
+        s.pending[ix].clear()
+        let complete = s.consume(mut d,saved)
+        ready = complete || (ready && d.width() != 0)
+    }
+    ready
+}
+
+test "single NAL and STAP-A produce AVCC" {
+    let a = Access {}
+    assert a.payload([24,0,2,103,1,0,2,104,2])
+    assert a.payload([101,3])
+    let expected: Vec<u8> = [0,0,0,2,103,1,0,0,0,2,104,2,0,0,0,2,101,3]
+    assert a.bytes == expected
+    assert !a.payload([24,0,3,7])
+    assert !a.payload([24,0,0])
+    assert !a.payload([25,1])
+}
+
+test "FU-A joins fragments only from matching start to end" {
+    let a = Access {}
+    assert !a.payload([124,69,1])
+    assert !a.payload([124,197,1])
+    assert a.payload([124,133,1])
+    assert !a.payload([124,6,2])
+    assert a.payload([124,5,2])
+    assert a.payload([124,69,3])
+    let expected: Vec<u8> = [0,0,0,4,101,1,2,3]
+    assert a.bytes == expected && a.fragment == 0
+}
+
+test "RTP headers exclude CSRC, extension and padding" {
+    let a = Access {}
+    assert a.packet([177,224,0,1,0,0,0,2,0,0,0,3,0,0,0,4,190,222,0,1,0,0,0,5,101,9,0,2])
+    let expected: Vec<u8> = [0,0,0,2,101,9]
+    assert a.bytes == expected
+    assert !a.packet([144,224,0,1,0,0,0,2,0,0,0,3,190,222,255,255])
+    assert !a.packet([160,224,0,1,0,0,0,2,0,0,0,3,101,255])
+}
+
+test "reordered FU-A, wraparound, duplicate, and loss" {
+    let s = Stream {}
+    let d = h264.Decoder.new()
+    assert !receive_rtp(mut s,mut d,[128,96,255,255,0,0,0,1,0,0,0,1,124,133,1])
+    assert !receive_rtp(mut s,mut d,[128,96,0,1,0,0,0,1,0,0,0,1,124,69,3])
+    assert !receive_rtp(mut s,mut d,[128,96,0,0,0,0,0,1,0,0,0,1,124,5,2])
+    assert !receive_rtp(mut s,mut d,[128,96,0,0,0,0,0,1,0,0,0,1,124,5,2])
+    let expected: Vec<u8> = [0,0,0,4,101,1,2,3]
+    assert s.unit.bytes == expected && s.next == 2
+    assert !receive_rtp(mut s,mut d,[128,224,0,40,0,0,0,1,0,0,0,1,101,7])
+    assert s.unit.damaged && s.unit.bytes.len() == 0
+}

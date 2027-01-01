@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleIdentifier</key><string>com.opsview.viewer</string>
+<key>CFBundleName</key><string>OpsView</string>
+<key>CFBundleExecutable</key><string>opsview-viewer</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleIconFile</key><string>iconfile.icns</string>
+<key>LSUIElement</key><true/>
+<key>NSLocalNetworkUsageDescription</key><string>Connect to your OpsView relay and cameras.</string>
+</dict></plist>

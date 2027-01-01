@@ -1,0 +1,155 @@
+namespace opswall
+
+priv fn bg(mut v: ui.View<Msg>, rgb: u32, r: f32) -> ui.StyleId {
+    v.style(ui.Style { bg:.Some(ui.Color.from_rgb(rgb,1.0)), radius:r, clip_children:true })
+}
+
+priv fn type_style(mut v: ui.View<Msg>, rgb: u32, pt: f32, bold: bool) -> ui.StyleId {
+    let face = if bold { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
+    v.style(ui.Style { color:.Some(ui.Color.from_rgb(rgb,1.0)), font:ui.Font { size_pt:pt, face, explicit_face:true } })
+}
+
+priv fn ink(mut v: ui.View<Msg>, text: str, rgb: u32, pt: f32, bold: bool) {
+    let st = type_style(mut v,rgb,pt,bold)
+    v.label_styled(text,st)
+}
+
+priv fn button(mut v: ui.View<Msg>, id: str, title: str, active: bool, move msg: Msg) {
+    let fill: u32 = if active { 0x57e1cb } else { 0x202c3c }
+    let hover: u32 = if active { 0x8ceadb } else { 0x33465d }
+    let fg: u32 = if active { 0x062c2a } else { 0xd9e4f1 }
+    let st = v.style(ui.Style { radius:7.0, pad:ui.Insets.xy(12.0,8.0), bg:.Some(ui.Color.from_rgb(fill,1.0)), hover_bg:.Some(ui.Color.from_rgb(hover,1.0)), color:.Some(ui.Color.from_rgb(fg,1.0)), font:ui.Font { face:ui.FACE_SEMIBOLD, size_pt:13.0, explicit_face:true } })
+    v.button_styled(id,title,st,move msg)
+}
+
+priv fn act(mut v: ui.View<Msg>, id: str, title: str, active: bool) {
+    button(mut v,id,title,active,.Act { key:id.clone() })
+}
+
+priv fn select_button(mut v: ui.View<Msg>, key: str, title: str, i: u64, current: u64) {
+    button(mut v,"$key$i",title,i == current,.Select { key:key.clone(), index:i })
+}
+
+priv fn fill(mut v: ui.View<Msg>) { v.spacer("space",.Fill,.Hug) }
+
+priv fn brand(s: Wall, mut v: ui.View<Msg>) {
+    v.row("brand",ui.Box { w:.Hug, align:.Center, gap:10.0 }) { mut v =>
+        if !s.logo.is_none() {
+            v.col("logo",ui.Box { w:ui.Sizing.fixed(34.0),h:ui.Sizing.fixed(34.0),style:bg(mut v,0x08090b,8.0) }) { mut v =>
+                v.image("mark",ui.Size { w:34.0,h:34.0 },s.logo)
+            }
+        }
+        ink(mut v,"OpsView",0xf3f8ff,21.0,true)
+    }
+}
+
+priv fn field(s: Wall, mut v: ui.View<Msg>, n: u64, title: str) {
+    v.col("form$n",ui.Box { gap:7.0 }) { mut v =>
+        ink(mut v,title,0xbbcadd,13.0,true)
+        let st = v.style(ui.Style { radius:7.0, bg:.Some(ui.Color.from_rgb(0x0b121d,1.0)), border_w:1.0,border:.Some(ui.Color.from_rgb(0x334458,1.0)), color:.Some(ui.Color.from_rgb(0xe9f4ff,1.0)),pad:ui.Insets.xy(12.0,8.0) })
+        let text = if n == 1 || n == 5 { mask(s.inputs[n]) } else { s.inputs[n].clone() }
+        v.field("input$n",title,text,ui.FieldSpec { style:st,h:ui.Sizing.fixed(40.0) }) { move next =>
+            Msg.Change { field:n, value:move next }
+        }
+    }
+}
+
+priv fn login(s: Wall, mut v: ui.View<Msg>) {
+    let w = std.f32.min(444.0,std.f32.max(280.0,s.width-24.0))
+    v.col("login",ui.Box { h:.Fill,align:.Center,justify:.Center,gap:18.0 }) { mut v =>
+        v.col("card",ui.Box { w:ui.Sizing.fixed(w),pad:ui.Insets.all(32.0),gap:18.0,style:bg(mut v,0x151f2e,18.0) }) { mut v =>
+            brand(s,mut v)
+            v.spacer("top",.Hug,ui.Sizing.fixed(3.0))
+            if s.stream_form {
+                ink(mut v,"스트림 열기",0xe7eef9,25.0,true)
+                field(s,mut v,6,"RTSP 또는 HLS 주소   ·   H.264")
+                if !s.status.is_empty() { ink(mut v,s.status,0xf7c78d,13.0,false) }
+                v.row("stream",ui.Box {gap:8.0}) { mut v =>
+                    act(mut v,"streamForm","돌아가기",false)
+                    fill(mut v)
+                    act(mut v,"stream","재생",true)
+                }
+            } else {
+            ink(mut v,"릴레이 연결",0xe7eef9,25.0,true)
+            field(s,mut v,0,"서버 주소   ·   ws:// 또는 wss://")
+            field(s,mut v,1,"접속 PIN")
+            if !s.status.is_empty() { ink(mut v,s.status,0xf7c78d,13.0,false) }
+            v.row("loginActions",ui.Box { align:.Center,gap:8.0 }) { mut v =>
+                if s.busy { act(mut v,"disconnect","취소",false) }
+                else {
+                    act(mut v,"local","로컬 DVR",false)
+                    act(mut v,"streamForm","스트림",false)
+                    fill(mut v)
+                    act(mut v,"connect","연결하기   →",true)
+                    v.key(.Enter,ui.Mods {},.Act { key:"connect" })
+                }
+            }
+            }
+        }
+        ink(mut v,"OpsView    /    Native viewer",0x8398af,12.0,false)
+    }
+}
+
+priv fn preferences(s: Wall, mut v: ui.View<Msg>) {
+    v.col("prefs",ui.Box { h:.Fill,align:.Center,justify:.Center }) { mut v =>
+        v.col("card",ui.Box { w:ui.Sizing.fixed(440.0),gap:16.0,pad:ui.Insets.all(26.0),style:bg(mut v,0x151f2e,15.0) }) { mut v =>
+            if s.rename {
+                ink(mut v,"채널 설정",0xf0f6ff,21.0,true)
+                field(s,mut v,7,"채널 이름")
+                v.row("order",ui.Box {gap:8.0}) { mut v =>
+                    act(mut v,"earlier","앞으로 이동",false)
+                    act(mut v,"later","뒤로 이동",false)
+                }
+                v.row("rename",ui.Box {gap:8.0}) { mut v =>
+                    act(mut v,"back","취소",false)
+                    act(mut v,"rename","이름 저장",true)
+                }
+            } else if s.adding {
+                ink(mut v,if s.edit { "DVR 수정" } else { "로컬 DVR 추가" },0xf0f6ff,21.0,true)
+                field(s,mut v,2,"이름")
+                field(s,mut v,3,"주소 및 포트   ·   192.168.0.10:554")
+                field(s,mut v,4,"사용자")
+                field(s,mut v,5,if s.edit { "비밀번호   ·   비워 두면 유지" } else { "비밀번호" })
+                v.row("proto",ui.Box { gap:6.0 }) { mut v =>
+                    for i in 0..5 { select_button(mut v,"protocol",protocols(i),i,s.protocol) }
+                }
+                act(mut v,"quality",if s.high { "메인 스트림" } else { "서브 스트림" },s.high)
+                v.row("save",ui.Box { gap:8.0 }) { mut v =>
+                    act(mut v,"back","취소",false)
+                    act(mut v,"add","저장 및 채널 검색",true)
+                }
+            } else {
+                ink(mut v,"환경 설정",0xf0f6ff,21.0,true)
+                ink(mut v,s.host,0x95adc4,14.0,false)
+                act(mut v,"auto",if s.auto { "로그인 시 자동 실행  ·  켬" } else { "로그인 시 자동 실행  ·  끔" },s.auto)
+                act(mut v,"detect",if s.detect { "움직임 감지  ·  켬" } else { "움직임 감지  ·  끔" },s.detect)
+                act(mut v,"update","업데이트 확인",false)
+                if s.upgrade { act(mut v,"install","서명 검증 후 업데이트 설치",true) }
+                if s.local && !s.ids.is_empty() {
+                    act(mut v,"edit","DVR 수정",false)
+                    act(mut v,"discover","채널 다시 검색",false)
+                    if s.confirm { act(mut v,"delete","선택한 DVR 삭제 확인",true) }
+                    else { act(mut v,"confirm","선택한 DVR 삭제…",false) }
+                }
+                if !s.status.is_empty() { ink(mut v,s.status,0xf7c78d,13.0,false) }
+                v.row("end",ui.Box { align:.Center }) { mut v =>
+                    act(mut v,"disconnect","연결 종료",false)
+                    fill(mut v)
+                    act(mut v,"back","완료",true)
+                }
+            }
+        }
+    }
+}
+
+priv fn draw(_id: u8, s: Wall, mut v: ui.View<Msg>) {
+    v.col("root",ui.Box { h:.Fill,style:bg(mut v,0x0a101a,0.0) }) { mut v =>
+        if !s.online { login(s,mut v) }
+        else {
+            v.key(.Escape,ui.Mods {},.Act { key:"back" })
+            if s.settings || s.adding || s.rename { preferences(s,mut v) }
+            else { dashboard(s,mut v) }
+        }
+    }
+}
+

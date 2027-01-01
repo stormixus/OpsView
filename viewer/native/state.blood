@@ -1,0 +1,326 @@
+namespace opswall
+
+@derive(std.Json)
+priv struct Event {
+    kind: str
+    text: str
+    numbers: Vec<u64>
+    labels: Vec<str>
+}
+
+@derive(std.Json)
+priv struct Request {
+    action: str
+    value: str = ""
+    secret: str = ""
+    user: str = ""
+    name: str = ""
+    protocol: str = ""
+    dvr: u64 = 0
+    mode: u64 = 1
+    count: u64 = 16
+    page: u64 = 0
+    tab: u64 = 1
+    channel: u64 = 0
+}
+
+priv enum Msg {
+    Pick { index: u64 }
+    Change { field: u64, value: str }
+    Act { key: str }
+    Select { key: str, index: u64 }
+}
+
+@derive(Copy)
+priv struct Tile {
+    image: ui.ImageId = ui.ImageId.none()
+    channel: u64 = 0
+    source: u8 = 0
+    last: u64 = 0
+    reported: u64 = 0
+    peer_failed: bool = false
+    unanswered: bool = false
+    ratio: f32 = 1.77778
+    motion: bool = false
+    roi: u64 = 0
+    checked: u64 = 0
+    frames: u32 = 0
+    fps: u32 = 0
+}
+
+priv struct Wall {
+    tiles: Vec<Tile> = []
+    logo: ui.ImageId = ui.ImageId.none()
+    desktop: Tile = Tile {}
+    focus: u64 = 36
+    width: f32 = 1280.0
+    height: f32 = 800.0
+    inputs: Vec<str> = ["","","","","","","",""]
+    online: bool = false
+    local: bool = false
+    busy: bool = false
+    auto: bool = false
+    settings: bool = false
+    standalone: bool = false
+    stream_form: bool = false
+    rename: bool = false
+    adding: bool = false
+    confirm: bool = false
+    vertical: bool = false
+    swap: bool = false
+    edit: bool = false
+    high: bool = false
+    detect: bool = false
+    upgrade: bool = false
+    compact: bool = false
+    status: str = ""
+    host: str = ""
+    ids: Vec<u64> = []
+    names: Vec<str> = []
+    channels: Vec<str> = []
+    total: u64 = 0
+    dvr: u64 = 0
+    page: u64 = 0
+    tab: u64 = 1
+    mode: u64 = 1
+    count: u64 = 16
+    protocol: u64 = 0
+    queue: Vec<Request> = []
+}
+
+priv fn Wall.update_view(mut s: Wall) {
+    s.focus = 36
+    s.confirm = false
+    s.queue.push(Request { action:"view", dvr:s.dvr, count:s.count, page:s.page, tab:s.tab, mode:s.mode })
+}
+
+priv fn apply_event(mut s: Wall, e: Event) {
+    match e.kind {
+        "address" => s.inputs[0] = e.text.clone()
+        "auto" => s.auto = e.text == "true"
+        "upgrade" => { s.upgrade = true; s.status = e.text.clone() }
+        "notice" => s.status = e.text.clone()
+        "error" | "offline" | "retry" | "connecting" => {
+            s.online = false
+            s.settings = false
+            s.rename = false
+            s.adding = false
+            s.confirm = false
+            s.focus = 36
+            s.busy = e.kind == "connecting" || e.kind == "retry"
+            s.status = if e.kind == "connecting" { "릴레이 연결 중…" } else { e.text.clone() }
+            s.ids.clear()
+            s.names.clear()
+            s.total = 0
+            s.dvr = 0
+            s.tab = 1
+        }
+        "online" | "local" | "stream" => {
+            s.standalone = e.kind == "stream"
+            s.stream_form = false
+            s.inputs[6] = ""
+            s.online = true
+            s.local = e.kind == "local"
+            s.busy = false
+            s.host = e.text.clone()
+            s.inputs[1] = ""
+            s.inputs[5] = ""
+            s.compact = false
+            s.status = ""
+        }
+        "edit" => {
+            if e.labels.len() == 3 && e.numbers.len() == 2 {
+                s.inputs[2] = e.labels[0].clone()
+                s.inputs[3] = e.labels[1].clone()
+                s.inputs[4] = e.labels[2].clone()
+                s.inputs[5] = ""
+                s.protocol = e.numbers[0]
+                s.high = e.numbers[1] == 1
+                s.edit = true
+                s.adding = true
+                s.settings = false
+            }
+        }
+        "catalog" => {
+            s.ids = e.numbers.clone()
+            s.names = e.labels.clone()
+        }
+        "peerEnd" => {
+            if e.numbers.len() == 1 && e.numbers[0] < s.tiles.len() {
+                let i = e.numbers[0]
+                s.tiles[i].peer_failed = true
+                s.tiles[i].unanswered = e.text == "unanswered"
+            }
+        }
+        "grid" => {
+            if e.numbers.len() < 5 || e.numbers.len() > 41 { return }
+            s.dvr = std.num.parse_u64(e.text) ?? 0
+            s.total = e.numbers[0]
+            s.page = e.numbers[1]
+            s.count = e.numbers[2]
+            s.mode = e.numbers[3]
+            s.tab = e.numbers[4]
+            s.channels = e.labels.clone()
+            s.focus = 36
+            s.rename = false
+            for i in 5..e.numbers.len() { s.tiles.push(Tile { channel:e.numbers[i] }) }
+        }
+        _ => {}
+    }
+}
+
+priv fn protocols(i: u64) -> str {
+    if i == 0 { "onvif" } else if i == 1 { "rtsp" } else if i == 2 { "isapi" } else if i == 3 { "dahua" } else { "auto" }
+}
+
+priv fn on(mut s: Wall, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Pick { index } => s.focus = if s.focus == index { 36 } else { index }
+        .Change { field, value } => {
+            if value.len() <= 512 {
+                if field == 1 || field == 5 { s.inputs[field] = unmask(s.inputs[field],value) }
+                else { s.inputs[field] = move value }
+            }
+        }
+        .Select { key, index } => {
+            if key == "protocol" { s.protocol = index; return }
+            if key == "tab" { s.tab = index }
+            if key == "mode" { s.mode = index }
+            if key == "count" { s.count = index; s.page = 0 }
+            if key == "page" { s.page = index }
+            if key == "dvr" { s.dvr = index; s.page = 0 }
+            s.status = ""
+            s.update_view()
+        }
+        .Act { key } => {
+            match key {
+                "prevDVR" | "nextDVR" => {
+                    let n = s.ids.len()
+                    for i in 0..n {
+                        if s.dvr == s.ids[i] {
+                            let delta = if key == "nextDVR" { 1 } else { n-1 }
+                            s.dvr = s.ids[(i+delta)%n]
+                            s.page = 0
+                            s.update_view()
+                            break
+                        }
+                    }
+                }
+                "size" => {
+                    s.count = match s.count { 1 => 4, 4 => 9, 9 => 16, 16 => 25, 25 => 36, _ => 1 }
+                    s.page = 0
+                    s.update_view()
+                }
+                "connect" => {
+                    if !s.busy && !s.online {
+                        s.queue.push(Request { action:"connect", value:s.inputs[0].clone(), secret:s.inputs[1].clone() })
+                        s.busy = true
+                    }
+                }
+                "settings" => { s.settings = !s.settings; s.adding = false; s.confirm = false }
+                "streamForm" => { s.stream_form = !s.stream_form; s.status = ""; s.inputs[6] = "" }
+                "stream" => s.queue.push(Request { action:"stream", value:s.inputs[6].clone() })
+                "channel" => {
+                    if s.focus < s.channels.len() {
+                        s.rename = true
+                        s.inputs[7] = s.channels[s.focus].clone()
+                    }
+                }
+                "rename" | "earlier" | "later" => {
+                    if s.focus < s.tiles.len() {
+                        s.queue.push(Request { action:key.clone(), dvr:s.dvr, channel:s.tiles[s.focus].channel, name:s.inputs[7].clone() })
+                        s.rename = false
+                    }
+                }
+                "layout" => s.vertical = !s.vertical
+                "swap" => s.swap = !s.swap
+                "detect" => s.detect = !s.detect
+                "roi" => {
+                    if s.focus < s.tiles.len() {
+                        s.tiles[s.focus].roi = (s.tiles[s.focus].roi+1)%5
+                    }
+                }
+                "quality" => s.high = !s.high
+                "addForm" => {
+                    for i in 2..6 { s.inputs[i] = "" }
+                    s.adding = true
+                    s.edit = false
+                    s.settings = false
+                    s.confirm = false
+                    s.high = false
+                }
+                "confirm" => s.confirm = !s.confirm
+                "add" => {
+                    s.queue.push(Request { action:if s.edit { "save" } else { "add" }, dvr:s.dvr, channel:if s.high { 1 } else { 0 }, name:s.inputs[2].clone(), value:s.inputs[3].clone(), user:s.inputs[4].clone(), secret:s.inputs[5].clone(), protocol:protocols(s.protocol) })
+                    s.inputs[5] = ""
+                    s.adding = false
+                }
+                "auto" => s.queue.push(Request { action:"auto", value:if s.auto { "false" } else { "true" } })
+                "full" => cmds.fullscreen()
+                "compact" => s.compact = !s.compact
+                "back" => {
+                    if s.focus >= s.tiles.len() { s.compact = false }
+                    s.rename = false
+                    s.settings = false
+                    s.adding = false
+                    s.focus = 36
+                    s.confirm = false
+                }
+                "left" | "right" | "up" | "down" | "in" | "out" | "stop" => {
+                    if s.focus < s.tiles.len() {
+                        s.queue.push(Request { action:"ptz", dvr:s.dvr, channel:s.tiles[s.focus].channel, value:key.clone() })
+                    }
+                }
+                _ => { s.queue.push(Request { action:key.clone(), dvr:s.dvr }); s.confirm = false }
+            }
+        }
+    }
+}
+
+priv fn mask(secret: str) -> str {
+    let hidden = ""
+    for _ in secret.chars() { hidden.push("•") }
+    hidden
+}
+
+// A masked field returns the unchanged bullets around inserted text.
+priv fn unmask(old: str, edit: str) -> str {
+    let first: u64 = 0
+    let last = edit.len()
+    while first < last && edit[first..last].starts_with("•") { first += 3 }
+    while last > first && edit[first..last].ends_with("•") { last -= 3 }
+    let before = first/3
+    let after = (edit.len()-last)/3
+    let lo: u64 = 0
+    let hi = old.len()
+    for _ in 0..before {
+        if lo < hi {
+            lo += 1
+            while !old.is_char_boundary(lo) { lo += 1 }
+        }
+    }
+    for _ in 0..after {
+        if hi > lo { hi = old.floor_char_boundary(hi-1) }
+    }
+    let result = old[0..lo].clone()
+    result.push(edit[first..last])
+    result.push(old[hi..old.len()])
+    move result
+}
+
+test "PIN remains masked after typing and replacement" {
+    assert mask("1234") == "••••"
+    assert unmask("123","•••4") == "1234"
+    assert unmask("1234","•67•") == "1674"
+    assert unmask("1234","•••") == "123"
+    assert unmask("1234","") == ""
+}
+
+test "grid metadata and disconnect clear session identifiers" {
+    let s = Wall {}
+    apply_event(mut s, Event {kind:"online",text:"test",numbers:[],labels:[]})
+    apply_event(mut s, Event {kind:"grid",text:"42",numbers:[18,1,16,0,1,17,18],labels:["A","B"]})
+    assert s.online && s.dvr == 42 && s.page == 1 && s.tiles[1].channel == 18
+    apply_event(mut s, Event {kind:"offline",text:"",numbers:[],labels:[]})
+    assert !s.online && s.dvr == 0 && s.total == 0
+}

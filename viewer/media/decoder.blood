@@ -1,0 +1,70 @@
+namespace opsmedia
+
+priv extern service Screen {
+    fn frame(y: [u8], u: [u8], v: [u8], w: u32, h: u32, stride: u32, chroma: u32, activity: u32, x: f32, y0: f32, w0: f32, h0: f32) = "ops_frame"
+}
+
+priv struct Channel {
+    decoder: h264.Decoder
+    motion: vision.Motion
+    result: vision.MotionResult
+}
+
+@export("ops_open")
+pub fn open(init: [u8]) -> u64 {
+    let span = config(init)
+    let start = span >> 32
+    let d = init[start..start + (span & 0xffffffff)]
+    let lengths = parameters(d)
+    if lengths == 0 { return 0 }
+    let s = (lengths >> 16).to_u64()
+    let t = (lengths & 65535).to_u64()
+    let decoder = h264.Decoder.new()
+    if (try decoder.configure(d[8..8+s], d[11+s..11+s+t])).is_err() { return 0 }
+    std.hot.box_new(Channel {
+        decoder: move decoder
+        motion: vision.Motion.new(vision.motion_defaults())
+        result: vision.motion_result()
+    })
+}
+
+@export("ops_close")
+pub fn close(id: u64) {
+    std.hot.box_drop<Channel>(id)
+}
+
+@export("ops_decode")
+pub fn decode(id: u64, packet: [u8], micros: i64, x: f32, y: f32, right: f32, bottom: f32) -> i32 {
+    let span = sample(packet)
+    if span == 0 { return -1 }
+    let start = span >> 32
+    decode_unit(id, packet[start..start + (span & 0xffffffff)], micros, x, y, right, bottom)
+}
+
+@export("ops_decode_unit")
+pub fn decode_unit(id: u64, packet: [u8], micros: i64, x: f32, y: f32, right: f32, bottom: f32) -> i32 {
+    let ch = std.hot.box_take<Channel>(id)
+    let status = provide { Screen } {
+        render(mut ch, packet, micros, x, y, right, bottom) ?? -1
+    }
+    std.hot.box_put(id, move ch)
+    status
+}
+
+priv fn render(mut ch: Channel, packet: [u8], micros: i64, x: f32, y: f32, right: f32, bottom: f32) -> i32 needs { Screen } fails { h264.Error, vision.Invalid } {
+    if !ch.decoder.decode(packet)? { return 0 }
+    let w = ch.decoder.width()
+    let h = ch.decoder.height()
+    let stride = ch.decoder.y_stride()
+    vision.update(mut ch.motion, ch.decoder.y(), w, h, stride, micros, mut ch.result)?
+    let area = vision.Rect { x: 0.0f32, y: 0.0f32, w: 0.0f32, h: 0.0f32 }
+    for r in ch.result.regions {
+        if r.x < right && r.x + r.w > x && r.y < bottom && r.y + r.h > y {
+            area = r
+            break
+        }
+    }
+    let activity: u32 = if area.w > 0.0f32 { ch.result.activity.to_u32() } else { 0 }
+    Screen.frame(ch.decoder.y(), ch.decoder.u(), ch.decoder.v(), w.to_u32(), h.to_u32(), stride.to_u32(), ch.decoder.chroma_stride().to_u32(), activity, area.x, area.y, area.w, area.h)
+    1
+}

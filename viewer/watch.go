@@ -1,0 +1,430 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/opsview/opsview/proto"
+)
+
+func watchURL(value string) (*url.URL, error) {
+	value = strings.TrimSpace(value)
+	if !strings.Contains(value, "://") {
+		value = "wss://" + value
+	}
+	u, err := url.Parse(value)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/" && u.Path != "/watch") {
+		return nil, errors.New("invalid relay address")
+	}
+	switch u.Scheme {
+	case "http":
+		u.Scheme = "ws"
+	case "https":
+		u.Scheme = "wss"
+	case "ws", "wss":
+	default:
+		return nil, errors.New("invalid relay protocol")
+	}
+	u.Path = "/watch"
+	return u, nil
+}
+
+type viewer struct {
+	*output
+	local      *CCTVManager
+	cfg        proto.SurvConfig
+	view       command
+	peer       *signaling
+	relay      *url.URL
+	stop       context.CancelFunc
+	startPeers func()
+}
+
+func runViewer(ctx context.Context, cmds <-chan command, o *output) {
+	local := NewCCTVManager()
+	local.startup(ctx)
+	defer local.Shutdown()
+	path := filepath.Join(filepath.Dir(local.dbPath), "relay-url")
+	b, _ := os.ReadFile(path)
+	endpoint := strings.TrimSpace(string(b))
+	if os.Getenv("WATCH_URL") != "" {
+		endpoint = os.Getenv("WATCH_URL")
+	}
+	if endpoint == "" {
+		endpoint = "ws://127.0.0.1:8080"
+	}
+	o.status(ctx, "address", endpoint)
+	o.status(ctx, "auto", fmt.Sprint(isAutoStartEnabled()))
+	var cancel context.CancelFunc
+	var controls chan command
+	defer func() {
+		if cancel != nil {
+			cancel()
+		}
+	}()
+	start := func(c command) {
+		if cancel != nil {
+			cancel()
+		}
+		session, stop := context.WithCancel(ctx)
+		cancel = stop
+		controls = make(chan command, 16)
+		v := &viewer{output: o, local: local, view: command{Count: 16, Tab: 1, Mode: 1}}
+		if c.Action == "local" {
+			go v.localSession(session, controls)
+			return
+		}
+		if c.Action == "stream" {
+			go v.singleStream(session, c.Value)
+			return
+		}
+		u, err := watchURL(c.Value)
+		if err != nil {
+			o.status(ctx, "error", "주소를 확인해 주세요")
+			return
+		}
+		v.relay = u
+		go v.remoteSession(session, controls, c.Secret, path)
+	}
+	if pin := os.Getenv("WATCH_PIN"); pin != "" && os.Getenv("WATCH_URL") != "" {
+		start(command{Value: endpoint, Secret: pin})
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case c := <-cmds:
+			switch c.Action {
+			case "connect", "local", "stream":
+				start(c)
+			case "disconnect":
+				if cancel != nil {
+					cancel()
+				}
+				controls = nil
+				o.status(ctx, "offline", "")
+			case "auto":
+				if setAutoStart(c.Value == "true") != nil {
+					o.status(ctx, "notice", "자동 시작 설정 실패")
+				}
+				o.status(ctx, "auto", fmt.Sprint(isAutoStartEnabled()))
+			case "update", "install":
+				go func() {
+					up := NewUpdater()
+					up.startup(ctx)
+					info, err := up.CheckForUpdate()
+					if err != nil {
+						o.status(ctx, "notice", "업데이트 확인 실패")
+						return
+					}
+					if info.Available && info.DownloadURL != "" {
+						if c.Action == "install" {
+							o.status(ctx, "notice", "다운로드 및 서명 확인 중…")
+							msg, err := up.DownloadAndInstall(info.DownloadURL)
+							if err != nil {
+								msg = "업데이트 설치 또는 서명 검증 실패"
+							}
+							o.status(ctx, "notice", msg)
+						} else {
+							o.status(ctx, "upgrade", "새 버전  "+info.LatestVer)
+						}
+					} else {
+						o.status(ctx, "notice", "최신 버전  "+info.LatestVer)
+					}
+				}()
+			default:
+				select {
+				case controls <- c:
+				default:
+				}
+			}
+		}
+	}
+}
+
+func (v *viewer) remoteSession(ctx context.Context, controls <-chan command, pin, path string) {
+	for attempt := 0; ctx.Err() == nil; attempt++ {
+		v.status(ctx, "connecting", v.relay.Host)
+		started := time.Now()
+		err := v.watch(ctx, controls, pin, path)
+		if time.Since(started) > 30*time.Second {
+			attempt = 0
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if errors.Is(err, errAuth) {
+			v.status(ctx, "error", "PIN 또는 에이전트 상태를 확인하세요")
+			return
+		}
+		if attempt >= 4 {
+			v.status(ctx, "error", "릴레이 연결 실패")
+			return
+		}
+		v.status(ctx, "retry", "연결이 끊겨 다시 시도합니다")
+		select {
+		case <-time.After(time.Duration(1<<attempt) * time.Second):
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+var errAuth = errors.New("watch authentication failed")
+
+func (v *viewer) watch(parent context.Context, controls <-chan command, pin, path string) error {
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	dial := websocket.Dialer{HandshakeTimeout: 6 * time.Second}
+	ws, _, err := dial.DialContext(ctx, v.relay.String(), nil)
+	if err != nil {
+		return err
+	}
+	defer ws.Close()
+	stop := context.AfterFunc(ctx, func() { ws.Close() })
+	defer stop()
+	ws.SetReadLimit(proto.MaxPayloadSize + proto.HeaderSize)
+	var mu sync.Mutex
+	v.peer = &signaling{send: func(b []byte) error {
+		mu.Lock()
+		defer mu.Unlock()
+		ws.SetWriteDeadline(time.Now().Add(4 * time.Second))
+		return ws.WriteMessage(websocket.BinaryMessage, b)
+	}}
+	for _, m := range []struct {
+		t    proto.MessageType
+		data any
+	}{
+		{proto.MsgHello, proto.Hello{Role: "watcher", Client: "opsview-viewer", ClientVersion: Version, Supports: []string{"zstd"}}},
+		{proto.MsgAuth, proto.Auth{Token: pin}},
+	} {
+		b, _ := json.Marshal(m.data)
+		if err = v.peer.send(proto.MarshalMessage(m.t, b)); err != nil {
+			return err
+		}
+	}
+	ws.SetReadDeadline(time.Now().Add(8 * time.Second))
+	input := make(chan []byte, 4)
+	go func() {
+		defer close(input)
+		for {
+			_, b, e := ws.ReadMessage()
+			if e != nil {
+				return
+			}
+			ws.SetReadDeadline(time.Time{})
+			select {
+			case input <- b:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	var screen desktop
+	defer screen.close()
+	defer func() {
+		if v.stop != nil {
+			v.stop()
+		}
+	}()
+	ready, dirty := false, false
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-tick.C:
+			if dirty && v.view.Tab != 1 && screen.frame != nil {
+				v.write(ctx, screen.frame)
+				dirty = false
+			}
+		case c := <-controls:
+			if ready && c.Action == "view" {
+				prev := v.view
+				if prev.Tab != 0 && c.Tab != 0 && prev.DVR == c.DVR && prev.Page == c.Page && prev.Count == c.Count &&
+					(prev.Mode == c.Mode || (prev.Mode == 1 && c.Mode == 0 && v.startPeers != nil)) {
+					v.view = c
+					if prev.Mode != c.Mode {
+						v.startPeers()
+					}
+				} else {
+					v.selectView(ctx, c)
+				}
+				dirty = true
+			}
+		case data, ok := <-input:
+			if !ok {
+				return errors.New("watch closed")
+			}
+			h, e := proto.DecodeHeader(data)
+			if e != nil || int(h.PayloadLen) != len(data)-proto.HeaderSize {
+				continue
+			}
+			b := data[proto.HeaderSize:]
+			if !ready && h.Type != proto.MsgReady {
+				return errAuth
+			}
+			switch h.Type {
+			case proto.MsgReady:
+				ready = true
+				os.WriteFile(path, []byte(v.relay.String()), 0600)
+				v.status(ctx, "online", v.relay.Host)
+			case proto.MsgSurvConfig:
+				var cfg proto.SurvConfig
+				if json.Unmarshal(b, &cfg) == nil {
+					v.cfg = cfg
+					v.catalog(ctx)
+				}
+			case proto.MsgCameraPeer:
+				var p proto.CameraPeer
+				if len(b) <= 65536 && json.Unmarshal(b, &p) == nil {
+					v.peer.answer(p)
+				}
+			case proto.MsgFullFrame, proto.MsgFrameDelta:
+				if screen.apply(b, h.Type == proto.MsgFullFrame) == nil {
+					dirty = true
+				}
+			case proto.MsgError:
+				return errAuth
+			}
+		}
+	}
+}
+
+func (v *viewer) catalog(ctx context.Context) {
+	var ids []int
+	var names []string
+	found := false
+	for _, d := range v.cfg.DVRs {
+		if d.ID <= 0 {
+			continue
+		}
+		ids = append(ids, int(d.ID))
+		name := d.Name
+		if name == "" {
+			name = fmt.Sprintf("DVR %d", d.ID)
+		}
+		names = append(names, name)
+		found = found || d.ID == v.view.DVR
+	}
+	if len(ids) == 0 {
+		v.view.DVR = 0
+	}
+	if !found && len(ids) > 0 {
+		v.view.DVR = int64(ids[0])
+		v.view.Page = 0
+	}
+	v.event(ctx, "catalog", "", ids, names)
+	v.selectView(ctx, v.view)
+}
+func (v *viewer) selectView(parent context.Context, c command) {
+	if c.Count < 1 || c.Count > 36 || c.Page < 0 || c.Page > 65535 || c.Mode < 0 || c.Mode > 2 || c.Tab < 0 || c.Tab > 2 {
+		return
+	}
+	if v.stop != nil {
+		v.stop()
+	}
+	ctx, cancel := context.WithCancel(parent)
+	v.stop = cancel
+	v.startPeers = nil
+	var list []proto.ChannelInfo
+	for _, ch := range v.cfg.Channels {
+		if ch.DVRID == c.DVR && ch.Enabled && ch.ChNum > 0 && ch.ChNum <= 65535 {
+			list = append(list, ch)
+		}
+	}
+	sort.SliceStable(list, func(i, j int) bool { return list[i].Order < list[j].Order })
+	if c.Page*c.Count >= len(list) {
+		c.Page = 0
+	}
+	v.view = c
+	start := c.Page * c.Count
+	var channels []int
+	var names []string
+	for _, ch := range list[start:min(len(list), start+c.Count)] {
+		channels = append(channels, ch.ChNum)
+		names = append(names, ch.Name)
+	}
+	progress := new(wallProgress)
+	v.mu.Lock()
+	if ctx.Err() == nil {
+		v.progress.Store(progress)
+	}
+	v.mu.Unlock()
+	v.event(ctx, "grid", fmt.Sprint(c.DVR), append([]int{len(list), c.Page, c.Count, c.Mode, c.Tab}, channels...), names)
+	if c.Tab == 0 || len(channels) == 0 {
+		return
+	}
+	write := func(frame []byte) error { return v.write(ctx, frame) }
+	if v.relay == nil {
+		d, err := v.local.getDVR(c.DVR)
+		if err != nil {
+			return
+		}
+		for i, n := range channels {
+			go v.streamLocal(ctx, d, n, i, len(channels), write)
+		}
+		return
+	}
+	u := *v.relay
+	u.Path = "/surv/grid-ws"
+	u.RawQuery = url.Values{"agent": {v.cfg.AgentID}}.Encode()
+	endpoint := u.String()
+	if c.Mode == 2 {
+		agent := v.cfg.AgentID
+		for i := range channels {
+			go func() {
+				streamHLS(ctx, u, agent, c.DVR, channels[i], i, len(channels), write)
+				followGrid(ctx, endpoint, c.DVR, channels, i, i+1, write)
+			}()
+		}
+		return
+	}
+
+	// A WS -> WebRTC selection keeps the existing subscriptions and decoders live.
+	peer := v.peer
+	var slots [36]gridSlot
+	preview := func(frame []byte) error {
+		return slots[frame[0]].preview(frame, write)
+	}
+	v.startPeers = func() {
+		for i, channel := range channels {
+			go func() {
+				slot := &slots[i]
+				err := peer.camera(ctx, c.DVR, channel, progress.rtpWriter(i, channels, func(frame []byte) error {
+					slot.takeOver()
+					return write(frame)
+				}))
+				if ctx.Err() != nil {
+					return
+				}
+				reason := "failed"
+				if errors.Is(err, errNoAnswer) {
+					reason = "unanswered"
+				}
+				v.event(ctx, "peerEnd", reason, []int{i}, nil)
+				if slot.taken {
+					// This slot left the shared preview. Restart it with a fresh fMP4 init.
+					followGrid(ctx, endpoint, c.DVR, channels, i, i+1, write)
+				}
+			}()
+		}
+	}
+	for i := 0; i < len(channels); i += 16 {
+		go followGrid(ctx, endpoint, c.DVR, channels, i, min(i+16, len(channels)), preview)
+	}
+	if c.Mode == 0 {
+		v.startPeers()
+	}
+}

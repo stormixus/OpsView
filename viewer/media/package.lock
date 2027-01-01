@@ -1,0 +1,20 @@
+Lock {
+  deps: [
+    LockedDep {
+      name: "h264"
+      url: "https://github.com/rvben/h264.blood.git"
+      version: "0.1.1"
+      ref: "refs/tags/v0.1.1"
+      commit: "20972d241c25580514333ed65f13acab903834ec"
+      hash: "blake3:4b5912caa4b642b3b8d85338d6cfea6fbea9eb9986c7dcd5e2a8adf492cea7fd"
+    }
+    LockedDep {
+      name: "vision"
+      url: "https://github.com/rvben/vision.blood.git"
+      version: "0.1.1"
+      ref: "refs/tags/v0.1.1"
+      commit: "d5bde0fab1b8c60ce4b541e1c89c22ab24aeb9eb"
+      hash: "blake3:afe7dccd1fc4dd52070a22dc7d40b5fb3470b2a7b1bad75d149412db544d98c2"
+    }
+  ]
+}

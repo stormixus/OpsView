@@ -110,6 +110,11 @@ func (m *CCTVManager) migrate() {
 			protocol TEXT NOT NULL DEFAULT 'isapi',
 			created_at TEXT NOT NULL DEFAULT (datetime('now'))
 		)`,
+		`CREATE TABLE IF NOT EXISTS camera_profiles (
+			dvr_id INTEGER NOT NULL REFERENCES dvrs(id) ON DELETE CASCADE,
+			token TEXT NOT NULL, ch_num INTEGER NOT NULL, present INTEGER NOT NULL DEFAULT 1,
+			PRIMARY KEY(dvr_id, token), UNIQUE(dvr_id, ch_num)
+		)`,
 		`CREATE TABLE IF NOT EXISTS channels (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			dvr_id INTEGER NOT NULL REFERENCES dvrs(id) ON DELETE CASCADE,
@@ -194,7 +199,10 @@ func (m *CCTVManager) DeleteDVR(id int64) error {
 // --- Channel management ---
 
 func (m *CCTVManager) ListChannels(dvrID int64) ([]ChannelConfig, error) {
-	rows, err := m.db.Query(`SELECT id, dvr_id, ch_num, name, display_order, enabled, width, height FROM channels WHERE dvr_id=? ORDER BY display_order`, dvrID)
+	rows, err := m.db.Query(`SELECT id, dvr_id, ch_num, name, display_order, enabled, width, height FROM channels AS c WHERE dvr_id=?
+        AND (NOT EXISTS (SELECT 1 FROM dvrs WHERE id=c.dvr_id AND protocol='onvif')
+          OR EXISTS (SELECT 1 FROM camera_profiles p WHERE p.dvr_id=c.dvr_id AND p.ch_num=c.ch_num AND p.present=1))
+        ORDER BY display_order`, dvrID)
 	if err != nil {
 		return nil, err
 	}
@@ -226,7 +234,7 @@ func (m *CCTVManager) DiscoverChannels(dvrID int64) ([]ChannelConfig, error) {
 	}
 
 	discovered, err := m.discoverWithProtocol(dvr)
-	if (err != nil || len(discovered) == 0) && dvr.Protocol != "auto" {
+	if (err != nil || len(discovered) == 0) && dvr.Protocol != "auto" && dvr.Protocol != "onvif" {
 		log.Printf("[cctv] %s discovery failed for DVR %d, re-probing protocol", dvr.Protocol, dvr.ID)
 		origProto := dvr.Protocol
 		dvr.Protocol = m.probeDVRProtocol(dvr)
@@ -259,7 +267,7 @@ func (m *CCTVManager) RediscoverAllChannels() ([]ChannelConfig, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := m.db.Exec(`DELETE FROM channels`); err != nil {
+	if _, err := m.db.Exec(`DELETE FROM channels WHERE dvr_id NOT IN (SELECT id FROM dvrs WHERE protocol='onvif')`); err != nil {
 		return nil, fmt.Errorf("clear channels: %w", err)
 	}
 	var all []ChannelConfig
@@ -276,6 +284,8 @@ func (m *CCTVManager) RediscoverAllChannels() ([]ChannelConfig, error) {
 
 func (m *CCTVManager) discoverWithProtocol(dvr DVRConfig) ([]ChannelConfig, error) {
 	switch dvr.Protocol {
+	case "onvif":
+		return m.discoverONVIFProfiles(dvr)
 	case "rtsp":
 		return m.discoverFromDVRRTSP(dvr)
 	case "dahua":

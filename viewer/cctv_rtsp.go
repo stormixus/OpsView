@@ -291,10 +291,24 @@ func (m *CCTVManager) connectH264(dvr DVRConfig, chNum int) (*gortsplib.Client, 
 		streamOrder = []string{"01", "02"}
 	}
 
+	var profileURL string
+	if dvr.Protocol == "direct" {
+		profileURL = dvr.Addr
+		streamOrder = []string{"direct"}
+	}
+	if dvr.Protocol == "onvif" {
+		var err error
+		profileURL, err = m.onvifStream(dvr, chNum)
+		if err != nil {
+			return nil, nil, nil, nil, err
+		}
+		streamOrder = []string{"onvif"}
+	}
 	for _, streamID := range streamOrder {
-		rtspURL := buildRTSPURL(dvr.Username, dvr.Password, dvr.Addr, rtspPortFor(dvr),
-			fmt.Sprintf("/Streaming/Channels/%d%s", chNum, streamID))
-
+		rtspURL := profileURL
+		if rtspURL == "" {
+			rtspURL = buildRTSPURL(dvr.Username, dvr.Password, dvr.Addr, rtspPortFor(dvr), fmt.Sprintf("/Streaming/Channels/%d%s", chNum, streamID))
+		}
 		u, err := base.ParseURL(rtspURL)
 		if err != nil {
 			log.Printf("[cctv] CH%d/%s: bad URL: %v", chNum, streamID, err)
