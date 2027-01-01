@@ -1,0 +1,36 @@
+name: Viewer WAN lab
+on:
+  push:
+    tags: ["viewer-lab-*"]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: windows-latest
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+          cache-dependency-path: viewer/go.sum
+      - name: Virtual graphics
+        shell: pwsh
+        run: Get-CimInstance Win32_VideoController | Format-List Name,DriverVersion
+      - name: Install Blood
+        shell: bash
+        run: bash viewer/native/install-ci.sh windows
+      - name: Build two instrumented viewers
+        working-directory: viewer
+        shell: bash
+        run: |
+          export BLOOD_CPU=x86-64
+          bash bench/build.sh
+      - name: Compare 16 WS cameras on two logical CPUs
+        working-directory: viewer
+        shell: bash
+        env:
+          WALL_LAB: "1"
+        run: go test -count=1 -timeout 5m -v -run '^TestWANBench$' .
