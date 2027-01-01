@@ -15,6 +15,7 @@ lic="$dest/licenses"
 mkdir -p "$lic"
 cp ../media/media-licenses.txt "$lic/"
 root=$(dirname "$(command -v blood)")
+if [[ -f "$root/../THIRD-PARTY-NOTICES.md" ]]; then root="$root/.."; fi
 if [[ ! -f "$root/THIRD-PARTY-NOTICES.md" ]]; then root="$HOME/.blood/toolchains/v0.0.28"; fi
 cp "$root"/{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$lic/"
 if [[ "$target" == darwin ]]; then
