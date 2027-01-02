@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="258" viewBox="0 0 1200 258"><title>OpsView benchmark reductions</title><rect width="1200" height="258" rx="24" fill="#10141e"/><g font-family="Arial, Helvetica, sans-serif"><g transform="translate(44 0)">
+<text y="45" fill="#ef9a91" font-weight="700" font-size="20" letter-spacing="3">RELAY</text>
+<text y="82" fill="#d6dbea" font-size="26">Memory</text>
+<text y="153" fill="#fff" font-size="70" font-weight="700" letter-spacing="-2">−84.8%</text>
+<rect y="175" width="320" height="9" rx="4.5" fill="#394051"/><rect y="175" width="271.4" height="9" rx="4.5" fill="#ff6564"/>
+<text y="224" font-size="24" fill="#e6e7ec">2.998 → 0.455 GiB</text></g><g transform="translate(440 0)">
+<text y="45" fill="#ef9a91" font-weight="700" font-size="20" letter-spacing="3">AGENT</text>
+<text y="82" fill="#d6dbea" font-size="26">Encode + pack</text>
+<text y="153" fill="#fff" font-size="70" font-weight="700" letter-spacing="-2">−77.9%</text>
+<rect y="175" width="320" height="9" rx="4.5" fill="#394051"/><rect y="175" width="249.3" height="9" rx="4.5" fill="#ff6564"/>
+<text y="224" font-size="24" fill="#e6e7ec">21.21 → 4.69 ms</text></g><g transform="translate(836 0)">
+<text y="45" fill="#ef9a91" font-weight="700" font-size="20" letter-spacing="3">VIEWER</text>
+<text y="82" fill="#d6dbea" font-size="26">Decode + compose</text>
+<text y="153" fill="#fff" font-size="70" font-weight="700" letter-spacing="-2">−73.2%</text>
+<rect y="175" width="320" height="9" rx="4.5" fill="#394051"/><rect y="175" width="234.2" height="9" rx="4.5" fill="#ff6564"/>
+<text y="224" font-size="24" fill="#e6e7ec">21.71 → 5.82 ms</text></g><path d="M398 32V226 M794 32V226" stroke="#333846"/></g></svg>
