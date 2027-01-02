@@ -203,14 +203,23 @@ func TestNativeSixteenCameras(t *testing.T) {
 		t.Fatal("short fixture")
 	}
 	units[0] = key
-	t.Run("normal", func(t *testing.T) { playGrid(t, path, units[:65], false) })
+	t.Run("normal", func(t *testing.T) { playGrid(t, path, units[:65], 0) })
 	for i := range units {
 		units[i] = key
 	}
-	t.Run("IDR_burst", func(t *testing.T) { playGrid(t, path, units[:65], false) })
-	t.Run("single_channel_loss", func(t *testing.T) { playGrid(t, path, units[:65], true) })
+	t.Run("IDR_burst", func(t *testing.T) { playGrid(t, path, units[:65], 0) })
+	t.Run("single_channel_loss", func(t *testing.T) { playGrid(t, path, units[:65], 12) })
+	t.Run("single_channel_4800ms", func(t *testing.T) {
+		frames := make([][]byte, 185)
+		for i := range frames {
+			frames[i] = key
+		}
+		playGrid(t, path, frames, 120)
+	})
 }
-func playGrid(t *testing.T, path string, units [][]byte, loss bool) {
+func playGrid(t *testing.T, path string, units [][]byte, missing int) {
+	loss := missing > 0
+	cutoff := 12 + missing
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path)
@@ -230,7 +239,19 @@ func playGrid(t *testing.T, path string, units [][]byte, loss bool) {
 	packetizer := rtp.NewPacketizer(1200, 96, 42, &codecs.H264Payloader{}, rtp.NewFixedSequencer(33), 90000)
 	var resume int64
 	for index, unit := range units {
-		if loss && index == 24 {
+		if loss && index == cutoff {
+			if missing >= 120 {
+				now := time.Now().UnixMilli()
+				for slot := 0; slot < 16; slot++ {
+					age := now - seen[slot].Load()
+					if slot != 5 && age > 2400 {
+						t.Fatalf("unaffected slot %d stalled for %dms", slot, age)
+					}
+					if slot == 5 && age < 4000 {
+						t.Fatalf("outage not exercised: %dms", age)
+					}
+				}
+			}
 			if seen[5].Load() == 0 {
 				t.Fatal("no initial frame on interrupted channel")
 			}
@@ -242,7 +263,7 @@ func playGrid(t *testing.T, path string, units [][]byte, loss bool) {
 				t.Fatal(err)
 			}
 			for i := 0; i < 16; i++ {
-				if loss && i == 5 && index >= 12 && index < 24 {
+				if loss && i == 5 && index >= 12 && index < cutoff {
 					continue
 				}
 				if _, err := in.Write(mediaPacket(128, i, 16, i+1, b)); err != nil {

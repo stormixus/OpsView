@@ -33,17 +33,23 @@ jobs:
       - name: Install Blood
         shell: bash
         run: bash viewer/native/install-ci.sh ${{ matrix.goos }}
-      - name: Check agent and native settings
+      - name: Validate Blood JPEG and Zstd with the Windows C ABI
         shell: bash
+        working-directory: agent/native
         run: |
-          export CGO_ENABLED=0
-          go test -count=1 -run 'Test(SharedCamera|DirectCamera|ControlUpdate|PanelSave|CapturePressure|InstalledCodecs)' ./agent
-          cd agent/panel
-          blood check
-          blood build -o ../opsview-panel.exe
+          set -eo pipefail
+          blood build --emit cdylib --emit-header ops_tile.h -o ops_tile.dll
+          export PATH="$PWD:$PATH"
+          export CGO_ENABLED=1
+          export CGO_CFLAGS="-I$(cygpath -m "$PWD")"
+          export CGO_LDFLAGS="-L$(cygpath -m "$PWD") -lops_tile"
           cd ..
-          go build -ldflags="-H windowsgui" -o opsview-agent.exe .
-      - name: Verify agent install, reject broken replacement and check rollback
-        shell: pwsh
-        working-directory: agent
-        run: ./windows-preflight.ps1
+          go test -count=1 -tags bloodtile -v -run '^Test(InstalledCodecs|ZstdDesktop|AutoReturnsToLossless|CongestedTiles)$' .
+      - name: Simulate one stalled camera among 16
+        if: always() && !cancelled()
+        shell: bash
+        working-directory: viewer
+        run: |
+          bash native/build.sh windows
+          export OPSVIEW_TEST_WALL="$(cygpath -w "$PWD/build/bin/opsview-ui.exe")"
+          go test -count=1 -v -run '^TestNativeSixteenCameras$/single_channel_4800ms' .

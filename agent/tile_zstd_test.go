@@ -74,3 +74,33 @@ func TestAutoReturnsToLossless(t *testing.T) {
 		}
 	}
 }
+
+func TestCongestedTiles(t *testing.T) {
+	const pitch = 256 * 4
+	src := make([]byte, pitch*128)
+	rng := rand.New(rand.NewSource(7))
+	for j := 0; j < 128; j++ {
+		rng.Read(src[j*pitch+512 : (j+1)*pitch])
+	}
+	enc := tileEncoder{}
+	var normal, lossless []byte
+	for i, slow := range []bool{false, true, false} {
+		enc.congested = slow
+		tiles := []proto.Tile{{TX: 0}, {TX: 1}}
+		if !enc.encodeBatch(src, pitch, 256, 128, tiles, true) || tiles[0].Codec != proto.CodecZstdRawBGRA || tiles[1].Codec != proto.CodecJPEG {
+			t.Fatal("adaptive codecs")
+		}
+		blob := tiles[1].Data
+		if _, err := jpeg.Decode(bytes.NewReader(blob)); err != nil {
+			t.Fatal(err)
+		}
+		t.Log("congested", slow, "JPEG", len(blob), "lossless", len(tiles[0].Data))
+		if i == 0 {
+			normal, lossless = blob, tiles[0].Data
+			continue
+		}
+		if !bytes.Equal(tiles[0].Data, lossless) || slow && len(blob) >= len(normal) || !slow && !bytes.Equal(normal, blob) {
+			t.Fatal("quality did not adapt or recover")
+		}
+	}
+}
