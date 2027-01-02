@@ -21,7 +21,7 @@ jobs:
         run: |
           gh api -H 'Accept: application/octet-stream' repos/stormixus/OpsView/releases/assets/987071163 > input.zip
           echo '1fa8d77490c2e6b7c951b3ceb0ef8873dac98800c4b436262dff533fe6c294b5  input.zip' | sha256sum -c -
-          unzip -o input.zip -d agent
+          powershell.exe -NoProfile -Command "Expand-Archive -Path input.zip -DestinationPath agent -Force"
       - name: Test codecs, install and confirm launch
         working-directory: agent
         run: |
