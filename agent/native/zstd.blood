@@ -1,0 +1,79 @@
+namespace native
+
+// Sample 64 pairs of horizontal and vertical neighbours before encoding.
+// Repeated colours favour lossless UI text and lines. Ignore the DXGI alpha
+// byte and keep thin edge tiles lossless. No history or second trial encode.
+priv fn prefer_jpeg(src: [u8], pitch: u64, w: u64, h: u64) -> bool {
+    if w < 16 || h < 16 { return false }
+    let varied: u64 = 0
+    for i in 0..64 {
+        let x = (i%8)*(w-1)/8 + (i*5+1)%((w-1)/8)
+        let y = (i/8)*(h-1)/8 + (i*3+2)%((h-1)/8)
+        let j = y*pitch+x*4
+        let pixel = std.bytes.load_u32_le(src,j) & 16777215
+        if pixel != (std.bytes.load_u32_le(src,j+4) & 16777215) &&
+           pixel != (std.bytes.load_u32_le(src,j+pitch) & 16777215) {
+            varied += 1
+        }
+    }
+    varied >= 24
+}
+
+// Coordinates are little-endian u16 pairs in tile units. Emit independent
+// length-prefixed frames, never a shared Zstd history across screen updates.
+@export("ops_tiles_encode")
+pub fn ops_tiles_encode(mut out: [u8], src: [u8], coords: [u8], pitch: u64, width: u32, height: u32, adaptive: u32) -> u32 {
+    let w = width.to_u64()
+    let h = height.to_u64()
+    if w == 0 || h == 0 || w > 65535 || h > 65535 { return 0 }
+    if pitch < w*4 || pitch > 1048576 || (h-1)*pitch+w*4 > src.len() { return 0 }
+    if coords.len() == 0 || coords.len() > 128 || coords.len()%4 != 0 { return 0 }
+    let raw: Vec<u8> = Vec.filled(65536,0)
+    let scratch = std.compress.zstd.CompressScratch.new()
+    let frame: Vec<u8> = []
+    let pos: u64 = 0
+    for i in 0..(coords.len()/4) {
+        let x = std.bytes.load_u16_le(coords,i*4).to_u64()*128
+        let y = std.bytes.load_u16_le(coords,i*4+2).to_u64()*128
+        if x >= w || y >= h { return 0 }
+        let stride = std.num.min(128,w-x)*4
+        let rows = std.num.min(128,h-y)
+        let tile = src[y*pitch+x*4..src.len()]
+        let jpeg = adaptive != 0 && prefer_jpeg(tile,pitch,stride/4,rows)
+        frame.clear()
+        if jpeg {
+            let dst = image.Image { w:(stride/4).to_u32(),h:rows.to_u32(),pixels:Vec.filled(stride*rows,0) }
+            convert_tile(tile,pitch,mut dst)
+            let .Ok(jpg) = try image.jpeg_encode_420(dst,85) else { return 0 }
+            frame = move jpg
+        } else {
+            for j in 0..rows { raw.copy_from_slice(j*stride,tile,j*pitch,stride) }
+            let _ = std.compress.zstd.compress_with_scratch_into(raw[0..rows*stride],mut scratch,mut frame)
+        }
+        let n = frame.len()
+        if n == 0 || pos+4+n > out.len() { return 0 }
+        // High bit is private to this bridge and never appears on the wire.
+        let tag: u32 = if jpeg { 2147483648 } else { 0 }
+        std.bytes.store_u32_le_slice(mut out,pos,n.to_u32() | tag)
+        pos += 4
+        for j in 0..n { out[pos+j] = frame[j] }
+        pos += n
+    }
+    pos.to_u32()
+}
+
+test "Zstd ignores row padding and resets the frame at tile boundaries" {
+    let src: Vec<u8> = Vec.filled(1040,77)
+    src[512] = 42
+    src[1032] = 53
+    let out: Vec<u8> = Vec.filled(4096,0)
+    let n = ops_tiles_encode(mut out,src,[0,0,0,0,1,0,0,0],520,129,2,0)
+    assert n > 8
+    let offset = std.bytes.load_u32_le(out,0).to_u64()+4
+    let raw = std.compress.zstd.decompress(out[offset+4..n.to_u64()],8) ?? []
+    assert raw.len() == 8 && raw[0] == 42 && raw[4] == 53
+    assert ops_tiles_encode(mut out,src,[2,0,0,0],520,129,2,0) == 0
+    assert ops_tiles_encode(mut out,src,[1,0,0,0],510,129,2,0) == 0
+    let small: Vec<u8> = []
+    assert ops_tiles_encode(mut small,src,[0,0,0,0],520,129,2,0) == 0
+}

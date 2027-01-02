@@ -1,0 +1,7 @@
+Package {
+    name: "native"
+    version: "0.1.0"
+    entry: "native.main"
+    ffi: Ffi { symbols: ["ops_tile_jpeg", "ops_tiles_encode"] }
+    deps: [Dep { name: "image", source: .Blood }]
+}

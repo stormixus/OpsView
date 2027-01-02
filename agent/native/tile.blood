@@ -1,0 +1,68 @@
+namespace native
+
+// DXGI supplies BGRA rows with padding. Reuse the conversion buffer.
+priv fn convert_tile(src: [u8], pitch: u64, mut dst: image.Image) {
+    let w = dst.w.to_u64()
+    for y in 0..dst.h.to_u64() {
+        for x in 0..w {
+            let i = y*pitch+x*4
+            let j = (y*w+x)*4
+            dst.pixels[j] = src[i+2]
+            dst.pixels[j+1] = src[i+1]
+            dst.pixels[j+2] = src[i]
+            dst.pixels[j+3] = 255
+        }
+    }
+}
+
+test "skip pitch padding and convert BGRA" {
+    let dst = image.Image { w:1,h:2,pixels:Vec.filled(8,0) }
+    convert_tile([1,2,3,4,0,0,5,6,7,8],6,mut dst)
+    assert dst.pixels[0] == 3 && dst.pixels[4] == 7 && dst.pixels[6] == 5 && dst.pixels[7] == 255
+}
+
+// Read a synthetic 128x128 tile with a 576-byte row pitch. Print timings to
+// stderr and a single JPEG to stdout for independent decoder checks.
+priv fn bench() -> u8 needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let data = std.sys.Stdio.read_all_bytes(73728+1)?
+    let src = data.view_of()
+    if src.len() != 73728 { return 2 }
+    let dst = image.Image { w:128,h:128,pixels:Vec.filled(65536,0) }
+    let last: Vec<u8> = []
+    for round in 0..6 {
+        let timer = std.time.Timer.start()
+        let total: u64 = 0
+        for _ in 0..600 {
+            convert_tile(src,576,mut dst)
+            let .Ok(jpg) = try image.jpeg_encode_420(dst,85) else { return 3 }
+            total += jpg.len()
+            last = move jpg
+        }
+        let ns = timer.elapsed_ns()/600
+        if round != 0 { std.sys.Stdio.eprintln("$ns ${total/600}") }
+    }
+    let _ = std.sys.Stdio.write_out_or_broken_pipe(last)?
+    0
+}
+
+// Pass only the mapped rows of one DXGI tile. Zero asks the caller to retry
+// with the existing encoder, without changing the wire format.
+@export("ops_tile_jpeg")
+pub fn ops_tile_jpeg(mut out: [u8], src: [u8], pitch: u64, w: u32, h: u32) -> u32 {
+    if w == 0 || h == 0 || w > 128 || h > 128 { return 0 }
+    let row = w.to_u64()*4
+    if pitch < row || pitch > 1048576 || (h.to_u64()-1)*pitch+row > src.len() { return 0 }
+    let dst = image.Image { w,h,pixels:Vec.filled(row*h.to_u64(),0) }
+    convert_tile(src,pitch,mut dst)
+    let .Ok(jpg) = try image.jpeg_encode_420(dst,85) else { return 0 }
+    if jpg.len() > out.len() { return 0 }
+    for i in 0..jpg.len() { out[i] = jpg[i] }
+    jpg.len().to_u32()
+}
+
+test "invalid DXGI input cannot escape its tile" {
+    let out: Vec<u8> = Vec.filled(4096,0)
+    assert ops_tile_jpeg(mut out,[0,0,0,0],4,1,2) == 0
+    assert ops_tile_jpeg(mut out,[0,0,0,0],3,1,1) == 0
+    assert ops_tile_jpeg(mut out,[0,0,0,0],4,1,1) > 0
+}

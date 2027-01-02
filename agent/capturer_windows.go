@@ -3,47 +3,15 @@
 package main
 
 import (
-	"bytes"
 	"fmt"
-	"image"
-	"image/jpeg"
 	"log"
 	"sync"
 	"syscall"
 	"unsafe"
 
-	"github.com/klauspost/compress/zstd"
 	"github.com/opsview/opsview/proto"
 	"golang.org/x/sys/windows"
 )
-
-// jpegQuality balances image fidelity against bytes/latency for screen tiles.
-const jpegQuality = 85
-
-// encodeTileJPEG converts a tightly-packed BGRA tile (as mapped from DXGI) to a
-// baseline JPEG. Browsers decode JPEG natively and asynchronously
-// (createImageBitmap) — far cheaper than zstd-decompressing raw BGRA on the main
-// thread — and JPEG is ~5-10x smaller for screen content. Together that removes
-// the viewer-side backlog that drove 1080p latency.
-func encodeTileJPEG(bgra []byte, w, h int) ([]byte, error) {
-	img := image.NewRGBA(image.Rect(0, 0, w, h)) // stride = 4*w, matches the packed tile
-	dst := img.Pix
-	n := w * h * 4
-	if n > len(bgra) {
-		n = len(bgra)
-	}
-	for i := 0; i+3 < n; i += 4 {
-		dst[i+0] = bgra[i+2] // R <- B-position (DXGI is BGRA)
-		dst[i+1] = bgra[i+1] // G
-		dst[i+2] = bgra[i+0] // B <- R-position
-		dst[i+3] = 0xFF      // opaque (JPEG ignores alpha)
-	}
-	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: jpegQuality}); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
-}
 
 // --- Direct3D 11 / DXGI COM interfaces via syscall ---
 
@@ -110,7 +78,7 @@ type DXGICapturer struct {
 	width         int
 	height        int
 	tileSize      int
-	encoder       *zstd.Encoder
+	encoder       tileEncoder
 	prevFrame     []byte // previous full frame for delta detection
 	firstFrame    bool
 	mu            sync.Mutex
@@ -122,12 +90,6 @@ func NewCapturer(cfg AgentConfig) (Capturer, error) {
 		tileSize:   cfg.TileSize,
 		firstFrame: true,
 	}
-
-	enc, err := zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedFastest))
-	if err != nil {
-		return nil, fmt.Errorf("zstd encoder: %w", err)
-	}
-	c.encoder = enc
 
 	if err := c.init(); err != nil {
 		return nil, err
@@ -401,7 +363,22 @@ func (c *DXGICapturer) extractTiles(resource uintptr) []proto.Tile {
 
 	// 5. Extract BGRA pixels for each dirty tile
 	rowPitch := int(mapped.RowPitch)
-	var tiles []proto.Tile
+	tiles := make([]proto.Tile, 0, len(tileSet))
+	if bloodTiles && ts == 128 && mapped.PData != 0 && rowPitch >= c.width*4 && rowPitch <= 1<<20 && c.width <= 65535 && c.height <= 65535 {
+		for coord := range tileSet {
+			if coord[0] >= 0 && coord[1] >= 0 && coord[0]*ts < c.width && coord[1]*ts < c.height {
+				tiles = append(tiles, proto.Tile{TX: uint16(coord[0]), TY: uint16(coord[1])})
+			}
+		}
+		src := unsafe.Slice((*byte)(unsafe.Pointer(mapped.PData)), (c.height-1)*rowPitch+c.width*4)
+		if c.encoder.encodeBatch(src, rowPitch, c.width, c.height, tiles, true) {
+			comCall(c.ctx, vtCtxUnmap, c.staging, 0)
+			return tiles
+		}
+		// Retry the whole update rather than delivering a partial desktop delta.
+		c.encoder.fallbacks++
+		tiles = tiles[:0]
+	}
 	for coord := range tileSet {
 		tx, ty := coord[0], coord[1]
 		tileW := ts
@@ -416,15 +393,12 @@ func (c *DXGICapturer) extractTiles(resource uintptr) []proto.Tile {
 			continue
 		}
 
-		raw := make([]byte, tileW*tileH*4)
-		srcBase := mapped.PData + uintptr(ty*ts*rowPitch+tx*ts*4)
-		for row := 0; row < tileH; row++ {
-			src := srcBase + uintptr(row*rowPitch)
-			dst := raw[row*tileW*4 : (row+1)*tileW*4]
-			copy(dst, unsafe.Slice((*byte)(unsafe.Pointer(src)), tileW*4))
+		if tx < 0 || ty < 0 || rowPitch < c.width*4 || mapped.PData == 0 {
+			continue
 		}
-
-		jpegData, err := encodeTileJPEG(raw, tileW, tileH)
+		srcBase := mapped.PData + uintptr(ty*ts*rowPitch+tx*ts*4)
+		src := unsafe.Slice((*byte)(unsafe.Pointer(srcBase)), (tileH-1)*rowPitch+tileW*4)
+		jpegData, err := c.encoder.encode(src, rowPitch, tileW, tileH)
 		if err != nil {
 			log.Printf("[capturer] jpeg encode tile (%d,%d): %v", tx, ty, err)
 			continue
@@ -515,9 +489,7 @@ func (c *DXGICapturer) Close() {
 		comRelease(c.device)
 		c.device = 0
 	}
-	if c.encoder != nil {
-		c.encoder.Close()
-	}
+	c.encoder = tileEncoder{}
 	log.Println("[capturer] closed")
 }
 

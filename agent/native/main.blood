@@ -1,0 +1,59 @@
+namespace native
+
+@derive(std.Json)
+pub struct Settings {
+    pub relay_url: Option<str>
+    pub profile: Option<i64>
+    pub auto_start: Option<bool>
+    pub agent_id: Option<str>
+    pub publisher_token: Option<str>
+}
+
+pub fn profile(s: Settings) -> i64 {
+    if s.profile.unwrap_or(1080) == 720 { 720 } else { 1080 }
+}
+
+priv fn relay(s: Settings) -> str {
+    if s.relay_url is .Some(url) {
+        if !url.is_empty() { return url.clone() }
+    }
+    "ws://127.0.0.1:8080/publish"
+}
+
+priv fn publisher(s: Settings, primary: str, legacy: str) -> str {
+    if s.publisher_token is .Some(token) {
+        if !token.trim().is_empty() { return token.trim() }
+    }
+    if !primary.is_empty() { primary.clone() } else { legacy.clone() }
+}
+
+// Compatibility probe only. Never write settings or print credentials.
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() == 1 && args[0] == "--bench-tile" { return bench()? }
+        let data = std.sys.Stdio.read_all_bytes(1048576)?.to_str()?
+        let .Ok(s) = try std.json.decode<Settings>(data) else { return 1 }
+        if relay(s).is_empty() { return 1 }
+        let configured = !publisher(s, "", "").is_empty()
+        std.sys.Stdio.write_out("profile=${profile(s)} token_configured=$configured\n")?
+        0
+    }
+}
+
+test "old installation defaults" {
+    let .Ok(s) = try std.json.decode<Settings>("{}") else { assert false; return }
+    assert relay(s) == "ws://127.0.0.1:8080/publish"
+    assert profile(s) == 1080
+    assert publisher(s, "a", "b") == "a"
+    assert publisher(s, "", "b") == "b"
+}
+
+test "existing installation settings" {
+    let .Ok(s) = try std.json.decode<Settings>("{\"relay_url\":\"wss://example.invalid/publish\",\"profile\":720,\"auto_start\":true,\"agent_id\":\"test\",\"publisher_token\":\" local \"}") else { assert false; return }
+    assert relay(s) == "wss://example.invalid/publish"
+    assert profile(s) == 720
+    assert s.auto_start.unwrap_or(false)
+    assert s.agent_id.clone().unwrap_or("") == "test"
+    assert publisher(s, "a", "b") == "local"
+}
