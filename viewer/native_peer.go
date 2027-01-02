@@ -12,6 +12,8 @@ import (
 
 	"github.com/opsview/opsview/proto"
 	"github.com/pion/ice/v4"
+	"github.com/pion/interceptor"
+	"github.com/pion/interceptor/pkg/nack"
 	"github.com/pion/webrtc/v4"
 )
 
@@ -86,7 +88,18 @@ func receiveCamera(ctx context.Context, bridge *turnBridge, offer func(string), 
 		gatherTimeout = 5 * time.Second
 		bridge.configure(&cfg, &settings)
 	}
-	pc, err := webrtc.NewAPI(webrtc.WithSettingEngine(settings)).NewPeerConnection(cfg)
+	// Request missing packets before another burst can displace them.
+	// Bound retries so an unrecoverable gap cannot flood the uplink.
+	media := &webrtc.MediaEngine{}
+	if err := media.RegisterDefaultCodecs(); err != nil {
+		return err
+	}
+	registry := &interceptor.Registry{}
+	if err := webrtc.RegisterDefaultInterceptorsWithOptions(media, registry,
+		webrtc.WithNackGeneratorOptions(nack.GeneratorInterval(40*time.Millisecond), nack.GeneratorMaxNacksPerPacket(12))); err != nil {
+		return err
+	}
+	pc, err := webrtc.NewAPI(webrtc.WithSettingEngine(settings), webrtc.WithMediaEngine(media), webrtc.WithInterceptorRegistry(registry)).NewPeerConnection(cfg)
 	if err != nil {
 		return err
 	}
