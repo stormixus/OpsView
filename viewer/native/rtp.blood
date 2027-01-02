@@ -89,10 +89,15 @@ priv fn Access.packet(mut a: Access, p: [u8]) -> bool {
     (p[1] & 128) == 0 || a.fragment == 0
 }
 
+// H.264 keyframes can arrive in bursts of 60+ packets before a retransmit.
+priv const REORDER_SIZE: u64 = 128
+priv const REORDER_MASK: u64 = REORDER_SIZE-1
+
 priv struct Stream {
     unit: Access = Access {}
     pending: Vec<Vec<u8>> = []
     next: u64 = 0
+    newest: u64 = 0
     source: u32 = 0
 }
 
@@ -118,7 +123,7 @@ priv fn Stream.consume(mut s: Stream, mut d: Video, p: [u8]) -> bool needs { Har
     ready
 }
 
-// At most 31 out-of-order packets per camera. Old or duplicate sequence
+// Keep a bounded reorder window per camera. Old or duplicate sequence
 // numbers are ignored. After loss, flush partial data and wait for recovery.
 priv fn receive_rtp(mut s: Stream, mut d: Video, p: [u8]) -> bool needs { Hardware } {
     if p.len() < 12 || p.len() > 2048 || (p[0] >> 6) != 2 { return false }
@@ -127,36 +132,42 @@ priv fn receive_rtp(mut s: Stream, mut d: Video, p: [u8]) -> bool needs { Hardwa
     if s.pending.len() == 0 || src != s.source {
         s.source = src
         s.next = seq
+        s.newest = seq
         s.unit.clear()
         video_reset(mut d)
         s.pending.clear()
-        for _ in 0..32 { s.pending.push([]) }
+        for _ in 0..REORDER_SIZE { s.pending.push([]) }
     }
     let ahead = (seq+65536-s.next) & 65535
     if ahead >= 32768 { return false }
-    if ahead >= 32 {
+    let forward = ((seq+65536-s.newest) & 65535) < 32768
+    if forward { s.newest = seq }
+    // Do not wait for the entire ring on low-bitrate streams. Only a newer
+    // packet may expire the gap. The H.264 RTP clock runs at 90 kHz.
+    let age = (std.bytes.load_u32_be(p,4).to_u64()+4294967296-s.unit.stamp.to_u64()) & 4294967295
+    if ahead >= REORDER_SIZE || (ahead != 0 && forward && age >= 67500 && age < 2147483648) {
         // Retain the contiguous suffix. Its first timestamp might be partial,
         // but subsequent access units (including keyframes) are still usable.
         let first = seq
-        while ((seq+65536-first) & 65535) < 31 {
+        while ((seq+65536-first) & 65535) < REORDER_MASK {
             let prev = (first+65535) & 65535
-            let ix = prev & 31
+            let ix = prev & REORDER_MASK
             if s.pending[ix].is_empty() || sequence(s.pending[ix]) != prev { break }
             first = prev
         }
-        for i in 0..32 {
+        for i in 0..REORDER_SIZE {
             if !s.pending[i].is_empty() && ((sequence(s.pending[i])+65536-first) & 65535) >= ((seq+65536-first) & 65535) {
                 s.pending[i].clear()
             }
         }
         video_reset(mut d)
         s.unit.clear()
-        s.unit.stamp = if first == seq { std.bytes.load_u32_be(p,4) } else { std.bytes.load_u32_be(s.pending[first & 31],4) }
+        s.unit.stamp = if first == seq { std.bytes.load_u32_be(p,4) } else { std.bytes.load_u32_be(s.pending[first & REORDER_MASK],4) }
         s.unit.damaged = true
         s.next = first
         let recovered = false
         while s.next != seq {
-            let ix = s.next & 31
+            let ix = s.next & REORDER_MASK
             let saved = s.pending[ix].clone()
             s.pending[ix].clear()
             let complete = s.consume(mut d,saved)
@@ -166,13 +177,13 @@ priv fn receive_rtp(mut s: Stream, mut d: Video, p: [u8]) -> bool needs { Hardwa
         return complete || (recovered && video_width(d) != 0)
     }
     if ahead != 0 {
-        let ix = seq & 31
+        let ix = seq & REORDER_MASK
         if s.pending[ix].len() == 0 { append_bytes(mut s.pending[ix], p) }
         return false
     }
     let ready = s.consume(mut d,p)
-    while s.pending[s.next & 31].len() != 0 {
-        let ix = s.next & 31
+    while s.pending[s.next & REORDER_MASK].len() != 0 {
+        let ix = s.next & REORDER_MASK
         let saved = s.pending[ix].clone()
         s.pending[ix].clear()
         let complete = s.consume(mut d,saved)
@@ -223,7 +234,7 @@ test "reordered FU-A, wraparound, duplicate, and loss" {
         assert !receive_rtp(mut s,mut d,[128,96,0,0,0,0,0,1,0,0,0,1,124,5,2])
         let expected: Vec<u8> = [0,0,0,4,101,1,2,3]
         assert s.unit.bytes == expected && s.next == 2
-        assert !receive_rtp(mut s,mut d,[128,224,0,40,0,0,0,1,0,0,0,1,101,7])
+        assert !receive_rtp(mut s,mut d,[128,224,0,140,0,0,0,1,0,0,0,1,101,7])
         assert s.unit.damaged && s.unit.bytes.len() == 0
     }
 }
@@ -235,9 +246,34 @@ test "loss keeps complete timestamps behind a missing packet across wrap" {
         let _ = receive_rtp(mut s,mut d,[128,96,255,253,0,0,0,1,0,0,0,1,65,1])
         // 65534 is lost. The next timestamp after the damaged one is intact.
         let _ = receive_rtp(mut s,mut d,[128,224,255,255,0,0,0,1,0,0,0,1,65,2])
-        for k in 0..31 {
+        for k in 0..127 {
             let _ = receive_rtp(mut s,mut d,[128,96,0,k.to_u8(),0,0,0,2,0,0,0,1,65,3])
         }
-        assert s.next == 31 && !s.unit.damaged && s.unit.bytes.len() == 31*6
+        assert s.next == 127 && !s.unit.damaged && s.unit.bytes.len() == 127*6
+    }
+}
+
+test "late keyframe fragments survive a 60 packet burst without reset" {
+    provide { Hardware } {
+        let d = Video { cpu:h264.Decoder.new() }
+        let s = Stream {}
+        let _ = receive_rtp(mut s,mut d,[128,96,0,0,0,0,0,1,0,0,0,1,124,133,1])
+        for k in 2..62 {
+            let _ = receive_rtp(mut s,mut d,[128,96,0,k.to_u8(),0,0,0,1,0,0,0,1,124,5,3])
+        }
+        let _ = receive_rtp(mut s,mut d,[128,96,0,1,0,0,0,1,0,0,0,1,124,5,2])
+        assert s.next == 62 && !s.unit.damaged && s.unit.bytes.len() == 67
+    }
+}
+
+test "sparse stream expires a lost packet after 750ms including RTP wrap" {
+    provide { Hardware } {
+        let d = Video { cpu:h264.Decoder.new() }
+        let s = Stream {}
+        let _ = receive_rtp(mut s,mut d,[128,96,0,0,255,255,255,255,0,0,0,1,65,1])
+        let _ = receive_rtp(mut s,mut d,[128,96,0,2,0,1,7,170,0,0,0,1,65,2])
+        assert s.next == 1
+        let _ = receive_rtp(mut s,mut d,[128,96,0,3,0,1,7,171,0,0,0,1,65,3])
+        assert s.next == 4 && !s.unit.damaged
     }
 }
