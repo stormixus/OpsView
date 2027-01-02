@@ -135,13 +135,35 @@ priv fn receive_rtp(mut s: Stream, mut d: Video, p: [u8]) -> bool needs { Hardwa
     let ahead = (seq+65536-s.next) & 65535
     if ahead >= 32768 { return false }
     if ahead >= 32 {
-        for i in 0..32 { s.pending[i].clear() }
-        s.unit.clear()
-        s.unit.stamp = std.bytes.load_u32_be(p,4)
-        s.unit.damaged = true
-        s.next = (seq+1) & 65535
+        // Retain the contiguous suffix. Its first timestamp might be partial,
+        // but subsequent access units (including keyframes) are still usable.
+        let first = seq
+        while ((seq+65536-first) & 65535) < 31 {
+            let prev = (first+65535) & 65535
+            let ix = prev & 31
+            if s.pending[ix].is_empty() || sequence(s.pending[ix]) != prev { break }
+            first = prev
+        }
+        for i in 0..32 {
+            if !s.pending[i].is_empty() && ((sequence(s.pending[i])+65536-first) & 65535) >= ((seq+65536-first) & 65535) {
+                s.pending[i].clear()
+            }
+        }
         video_reset(mut d)
-        return false
+        s.unit.clear()
+        s.unit.stamp = if first == seq { std.bytes.load_u32_be(p,4) } else { std.bytes.load_u32_be(s.pending[first & 31],4) }
+        s.unit.damaged = true
+        s.next = first
+        let recovered = false
+        while s.next != seq {
+            let ix = s.next & 31
+            let saved = s.pending[ix].clone()
+            s.pending[ix].clear()
+            let complete = s.consume(mut d,saved)
+            recovered = complete || (recovered && video_width(d) != 0)
+        }
+        let complete = s.consume(mut d,p)
+        return complete || (recovered && video_width(d) != 0)
     }
     if ahead != 0 {
         let ix = seq & 31
@@ -203,5 +225,19 @@ test "reordered FU-A, wraparound, duplicate, and loss" {
         assert s.unit.bytes == expected && s.next == 2
         assert !receive_rtp(mut s,mut d,[128,224,0,40,0,0,0,1,0,0,0,1,101,7])
         assert s.unit.damaged && s.unit.bytes.len() == 0
+    }
+}
+
+test "loss keeps complete timestamps behind a missing packet across wrap" {
+    provide { Hardware } {
+        let d = Video { cpu:h264.Decoder.new() }
+        let s = Stream {}
+        let _ = receive_rtp(mut s,mut d,[128,96,255,253,0,0,0,1,0,0,0,1,65,1])
+        // 65534 is lost. The next timestamp after the damaged one is intact.
+        let _ = receive_rtp(mut s,mut d,[128,224,255,255,0,0,0,1,0,0,0,1,65,2])
+        for k in 0..31 {
+            let _ = receive_rtp(mut s,mut d,[128,96,0,k.to_u8(),0,0,0,2,0,0,0,1,65,3])
+        }
+        assert s.next == 31 && !s.unit.damaged && s.unit.bytes.len() == 31*6
     }
 }

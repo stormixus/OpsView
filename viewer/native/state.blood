@@ -38,6 +38,7 @@ priv struct Tile {
     source: u8 = 0
     last: u64 = 0
     reported: u64 = 0
+    frozen: bool = false
     peer_failed: bool = false
     unanswered: bool = false
     ice_failed: bool = false
@@ -407,4 +408,27 @@ test "update survives reconnect, blocks double clicks and allows retry" {
     assert !s.installing
     s.install()
     assert s.queue.len() == 2
+}
+
+priv fn pause_camera(mut t: Tile, channel: u64) {
+    t.frozen = t.channel == channel && (t.last > 0 || t.frozen)
+    t.last = 0
+    t.motion = false
+    t.fps = 0
+    t.frames = 0
+    t.reported = 0
+}
+
+test "keep only a previously displayed frame of the same camera during recovery" {
+    let t = Tile { channel:7 }
+    pause_camera(mut t,7)
+    assert !t.frozen
+    t.last = 100
+    t.motion = true
+    pause_camera(mut t,7)
+    assert t.frozen && t.last == 0 && !t.motion
+    pause_camera(mut t,7)
+    assert t.frozen
+    pause_camera(mut t,8)
+    assert !t.frozen
 }

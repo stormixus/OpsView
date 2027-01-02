@@ -203,13 +203,14 @@ func TestNativeSixteenCameras(t *testing.T) {
 		t.Fatal("short fixture")
 	}
 	units[0] = key
-	t.Run("normal", func(t *testing.T) { playGrid(t, path, units[:65]) })
+	t.Run("normal", func(t *testing.T) { playGrid(t, path, units[:65], false) })
 	for i := range units {
 		units[i] = key
 	}
-	t.Run("IDR_burst", func(t *testing.T) { playGrid(t, path, units[:65]) })
+	t.Run("IDR_burst", func(t *testing.T) { playGrid(t, path, units[:65], false) })
+	t.Run("single_channel_loss", func(t *testing.T) { playGrid(t, path, units[:65], true) })
 }
-func playGrid(t *testing.T, path string, units [][]byte) {
+func playGrid(t *testing.T, path string, units [][]byte, loss bool) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path)
@@ -227,13 +228,23 @@ func playGrid(t *testing.T, path string, units [][]byte) {
 		}
 	}()
 	packetizer := rtp.NewPacketizer(1200, 96, 42, &codecs.H264Payloader{}, rtp.NewFixedSequencer(33), 90000)
-	for _, unit := range units {
+	var resume int64
+	for index, unit := range units {
+		if loss && index == 24 {
+			if seen[5].Load() == 0 {
+				t.Fatal("no initial frame on interrupted channel")
+			}
+			resume = time.Now().UnixMilli()
+		}
 		for _, p := range packetizer.Packetize(unit, 3000) {
 			b, err := p.Marshal()
 			if err != nil {
 				t.Fatal(err)
 			}
 			for i := 0; i < 16; i++ {
+				if loss && i == 5 && index >= 12 && index < 24 {
+					continue
+				}
 				if _, err := in.Write(mediaPacket(128, i, 16, i+1, b)); err != nil {
 					t.Fatal(err)
 				}
@@ -242,7 +253,9 @@ func playGrid(t *testing.T, path string, units [][]byte) {
 		time.Sleep(40 * time.Millisecond)
 	}
 	for i := 0; i < 16; i++ {
-		if seen[i].Load() == 0 {
+		if loss && seen[i].Load() <= resume {
+			t.Errorf("slot %d did not display after loss", i)
+		} else if seen[i].Load() == 0 {
 			t.Errorf("slot %d never displayed", i)
 		}
 	}

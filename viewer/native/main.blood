@@ -153,7 +153,8 @@ pub fn main() -> u8 {
             }
             for i in 0..s.tiles.len() {
                 if s.tiles[i].last > 0 && now > s.tiles[i].last + 4000000000 {
-                    s.tiles[i].last = 0
+                    let channel = s.tiles[i].channel
+                    pause_camera(mut s.tiles[i],channel)
                     runner.invalidate(1)
                 }
             }
@@ -229,13 +230,14 @@ pub fn main() -> u8 {
                     detectors.push(vision.Motion.new(vision.motion_defaults()))
                     if s.tiles.len() < jobs.len() { s.tiles.push(Tile {}) }
                 }
-                s.tiles[i].channel = std.bytes.load_u16_be(buf,6).to_u64()
-                if source != s.tiles[i].source {
+                let channel = std.bytes.load_u16_be(buf,6).to_u64()
+                if source != s.tiles[i].source || channel != s.tiles[i].channel {
                     video_reset(mut jobs[i].decoder)
                     jobs[i].decoder.header.clear()
                     jobs[i].stream = Stream {}
                     jobs[i].packets.clear()
-                    s.tiles[i].last = 0
+                    pause_camera(mut s.tiles[i],channel)
+                    s.tiles[i].channel = channel
                     s.tiles[i].source = source
                     runner.invalidate(1)
                 }
@@ -285,6 +287,7 @@ pub fn main() -> u8 {
                             Pipe.decoded(i.to_u32())
                             s.tiles[i].reported = now
                         }
+                        s.tiles[i].frozen = false
                         s.tiles[i].last = now
                         s.tiles[i].ratio = w.to_f32()/h.to_f32()
                         runner.restore_slot(0, move slot)

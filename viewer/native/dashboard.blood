@@ -67,8 +67,13 @@ priv fn camera(s: Wall, mut v: ui.View<Msg>, i: u64, w: f32, h: f32) {
     let transport = if t.source == 2 { "WebRTC" } else if t.source == 3 { "RTSP" } else if t.source == 1 { "HLS" } else { "WS" }
     v.stack("camera$i",ui.Box { w:ui.Sizing.fixed(w),h:ui.Sizing.fixed(h),style:bg(mut v,0x070c13,0.0) }) { mut v =>
         v.col("video",ui.Box { h:.Fill,align:.Center,justify:.Center }) { mut v =>
-            if t.last == 0 || t.image.is_none() { ink(mut v,"영상 대기 중",0x75899e,12.0,false) }
+            if (t.last == 0 && !t.frozen) || t.image.is_none() { ink(mut v,"영상 대기 중",0x75899e,12.0,false) }
             else { v.image("picture",cover(w,h,t.ratio),t.image) }
+        }
+        if t.frozen && !t.image.is_none() {
+            v.col("paused",ui.Box { h:.Fill,align:.Center,justify:.Center,style:v.style(ui.Style { bg:.Some(ui.Color.from_rgb(0x070c13,0.48)) }) }) { mut v =>
+                ink(mut v,if w >= 135.0 { "화면 정지 · 복구 중" } else { "정지" },0xffcf83,12.0,true)
+            }
         }
         if w >= 48.0 && h >= 30.0 {
             let pill = v.style(ui.Style { bg:.Some(ui.Color.from_rgb(0x030810,0.68)),radius:5.0,clip_children:true })
