@@ -1,19 +1,41 @@
-# OpsView
+![OpsView — Built with Blood · Desktop & CCTV monitoring](docs/brand/opsview.svg)
 
-Windows 객실관리 앱 화면을 원격으로 시청하는 View-only 스트리밍 시스템.
+<div align="center">
+
+**객실 관리 PC와 여러 대의 CCTV를 한 화면에서 확인하세요.**<br>
+[Blood](https://blood-lang.org/)로 만든 네이티브 뷰어가 PC 화면과 카메라 영상을 함께 그립니다.
+
+[**macOS · Apple Silicon**](https://github.com/stormixus/OpsView/releases/download/v0.18.13/opsview-viewer-darwin-arm64.dmg)　·　[**Windows · x64**](https://github.com/stormixus/OpsView/releases/download/v0.18.13/opsview-viewer-windows-amd64-setup.exe)　·　[**Windows 에이전트**](https://github.com/stormixus/OpsView/releases/download/v0.18.13/opsview-agent-setup.exe)
+
+[릴리스 노트](https://github.com/stormixus/OpsView/releases/tag/v0.18.13)　·　[Blood 소스](https://github.com/stormixus/OpsView/tree/v0.18.13/viewer/native)　·　[프로토콜](docs/PROTOCOL.md)
+
+</div>
+
+## 한 화면에 담는 네 가지 보기
+
+**데스크톱**에서 객실표를 크게 보거나 **CCTV**에서 여러 채널을 동시에 확인하세요. **혼합**은 두 화면을 좌우 또는 위아래로 나눕니다. **콜라주**는 PC 화면 주변의 빈 공간을 같은 너비의 카메라 타일로 채웁니다.
+
+## Blood로 구현한 부분
+
+| 구성 | 동작 | 배포판 소스 |
+| --- | --- | --- |
+| Windows 에이전트 | DXGI로 캡처한 화면에서 바뀐 타일만 압축합니다. 글자와 표는 무손실 Zstd를 우선하고, 복잡한 영역은 JPEG로 전환합니다. | [타일 압축](https://github.com/stormixus/OpsView/blob/v0.18.13/agent/native/zstd.blood) · [JPEG](https://github.com/stormixus/OpsView/blob/v0.18.13/agent/native/tile.blood) |
+| PC 화면 수신 | Blood가 Zstd와 JPEG 타일을 직접 풀고 기존 화면에서 바뀐 영역만 갱신합니다. | [화면 합성](https://github.com/stormixus/OpsView/blob/v0.18.13/viewer/native/desktop.blood) |
+| CCTV 재생 | WebRTC 연결과 암호화는 Go의 Pion이 담당합니다. Blood가 RTP 패킷에서 H.264 영상을 재조립합니다. | [RTP 처리](https://github.com/stormixus/OpsView/blob/v0.18.13/viewer/native/rtp.blood) |
+| 네이티브 UI | Blood UI가 창 크기에 따라 채널을 배치하고 영상 위에 채널명과 프레임 수를 표시합니다. | [화면 구성](https://github.com/stormixus/OpsView/blob/v0.18.13/viewer/native/ui.blood) · [앱 진입점](https://github.com/stormixus/OpsView/blob/v0.18.13/viewer/native/main.blood) |
+
+> 위 링크는 **v0.18.13** 기준입니다. 기본 브랜치에는 이전 Wails 뷰어가 남아 있습니다. 새 뷰어를 빌드할 때는 [릴리스 태그](https://github.com/stormixus/OpsView/tree/v0.18.13)를 사용하세요.
+
+## 연결 구조
+
+운영 PC의 **에이전트**가 PC 화면과 DVR 영상을 보냅니다. **릴레이**는 지점별 연결과 녹화를 관리하고, **뷰어**는 선택한 지점의 화면을 보여 줍니다. 카메라 재생 경로는 WebRTC, WebSocket, HLS 중에서 고를 수 있습니다.
+
+<details>
+<summary>기존 구성도와 기본 브랜치의 모듈 살펴보기</summary>
 
 ![OpsView Overview](docs/architecture-overview.png)
 
-## Architecture
-
 ![OpsView Architecture Detail](docs/architecture-detail.png)
-
-- **타일 델타 전송**: 변경 영역(128x128)만 zstd 압축하여 전송 → 저사양 PC에서도 동작
-- **LAN / Public 모드**: 내부 IP(`ws://`) 또는 공인 도메인(`wss://`) 모두 지원
-- **해상도 프로파일**: 1080p / 720p 전환 가능
-- **접근 보완 보안**: 에이전트 화면에 표시되는 동적 6자리 PIN 번호를 통해 Viewer 인증 통일
-
-## Components
 
 | Component | Path | Description |
 |-----------|------|-------------|
@@ -23,7 +45,10 @@ Windows 객실관리 앱 화면을 원격으로 시청하는 View-only 스트리
 | **viewer** | `viewer/` | Wails 데스크톱 뷰어 (Ops / CCTV / Mixed 탭) |
 | **web** | `web/` | 브라우저 웹 뷰어 (Canvas + WASM zstd) |
 
-## Dashboard Live Grid
+</details>
+
+<details>
+<summary>웹 대시보드의 다채널 재생과 전송 규격</summary>
 
 대시보드 로그인 후 지점의 라이브 탭을 열면, WS/MSE 재생이 가능한 브라우저에서 여러 채널이 데스크톱 최대 4개, 모바일 최대 2개의 WebSocket 연결을 공유합니다. 구독 수가 적은 정상 연결부터 배정해 한 연결의 영상 대기가 전체 채널에 영향을 주는 것을 줄입니다. 화면에 보이는 채널을 우선하며 동시 디코더 수는 데스크톱 12개, 모바일 4개로 제한하고 나머지는 순환합니다. 전체 화면 플레이어와 기존 클라이언트는 개별 스트림 연결을 유지합니다.
 
@@ -38,6 +63,11 @@ Windows 객실관리 앱 화면을 원격으로 시청하는 View-only 스트리
 - 공유 연결이 열리기 전에 실패하거나 6초 연결 제한을 넘기면 다른 정상 공유 연결을 우선합니다. 모든 공유 연결이 불가능하면 이후 시작은 기존 개별 스트림 경로를 사용합니다. 슬롯 번호를 재사용하기 전에는 공유 연결을 새로 만들어 이전 연결의 프레임과 섞이지 않게 합니다.
 - 플레이어는 실제 연결 시도부터 최대 6초간 연결을 기다리고, 연결이 열리면 채널 초기화 데이터를 별도로 최대 6초간 기다립니다. 대기열에서 순서를 기다리는 시간은 이 제한에 포함하지 않습니다.
 
+</details>
+
+<details>
+<summary>기본 브랜치 개발 환경과 실행 방법</summary>
+
 ## Quick Start
 
 ```bash
@@ -51,7 +81,7 @@ go build -o opsview-relay .
 ./opsview-relay
 
 # 2) Agent 시작 (같은 RELAY_PUBLISHER_TOKEN 환경에서)
-cd agent
+cd ../agent
 go build -o opsview-agent .
 ./opsview-agent
 
@@ -84,6 +114,12 @@ See [`.env.example`](.env.example) for full list.
 
 - [Build & Run Guide](docs/BUILD.md)
 - [OVP Protocol Spec](docs/PROTOCOL.md)
+
+</details>
+
+## 디자인 출처
+
+배너의 [Hemo-chan](https://github.com/anomalyco/blood/tree/edfa41ee2a75eb489441af039ee657501bbd98f2/site/requiem) 그림은 Blood 공식 캐릭터 코드를 실행해 만든 정지 화면입니다. [Blood 로고](https://github.com/anomalyco/blood/blob/edfa41ee2a75eb489441af039ee657501bbd98f2/docs/assets/blood.svg)는 배너에 맞춰 색상을 조정했습니다. 두 요소는 © 2026 Anomaly · [MIT License](docs/brand/BLOOD-LICENSE.txt)를 따릅니다.
 
 ## License
 
