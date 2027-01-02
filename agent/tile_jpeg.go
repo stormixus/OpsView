@@ -14,6 +14,7 @@ type tileEncoder struct {
 	rgba      image.RGBA
 	scratch   []byte
 	fallbacks int
+	congested bool
 }
 
 func (e *tileEncoder) goJPEG(src []byte, pitch, w, h int) ([]byte, error) {
@@ -32,8 +33,12 @@ func (e *tileEncoder) goJPEG(src []byte, pitch, w, h int) ([]byte, error) {
 			dst[i], dst[i+1], dst[i+2], dst[i+3] = row[i+2], row[i+1], row[i], 255
 		}
 	}
+	quality := jpegQuality
+	if e.congested {
+		quality = 68
+	}
 	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: jpegQuality}); err != nil {
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: quality}); err != nil {
 		return nil, err
 	}
 	return buf.Bytes(), nil

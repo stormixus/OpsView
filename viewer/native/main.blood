@@ -1,6 +1,7 @@
 namespace opswall
 
 priv extern service Pipe {
+    fn activity(active: u32) = "ops_activity"
     fn send(data: [u8]) = "ops_send"
     fn decoded(slot: u32) = "ops_decoded"
     fn read(mut buf: [u8]) -> i32 = "ops_read"
@@ -128,6 +129,8 @@ pub fn main() -> u8 {
         let s = Wall {}
         let screen = new_desktop()
         let tick: u64 = 0
+        let playback_until: u64 = 0
+        defer Pipe.activity(0)
         let buf: Vec<u8> = Vec.filled(35389448, 0)
         let have: u64 = 0
         let want: u64 = 8
@@ -257,7 +260,16 @@ pub fn main() -> u8 {
                     runner.invalidate(1)
                 }
             }
-            if queued == 0 { continue }
+            if queued > 0 {
+                if playback_until == 0 { Pipe.activity(1) }
+                playback_until = now + 5000000000
+            } else {
+                if playback_until > 0 && now >= playback_until {
+                    Pipe.activity(0)
+                    playback_until = 0
+                }
+                continue
+            }
             for i in 0..jobs.len() {
                 jobs[i].decoder.allowed = hardware && i < budget.limit
                 jobs[i].hidden = (s.settings || s.adding || s.rename || (s.focus < s.tiles.len() && s.focus != i)) && now < s.tiles[i].last+1000000000

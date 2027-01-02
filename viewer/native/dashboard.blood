@@ -8,7 +8,7 @@ priv fn short_title(name: str, limit: u64) -> str {
 }
 
 priv fn toolbar(s: Wall, mut v: ui.View<Msg>) {
-    v.row("toolbar",ui.Box { h:ui.Sizing.fixed(68.0), pad:ui.Insets.xy(18.0,0.0),gap:7.0,align:.Center,style:bg(mut v,0x131d2b,0.0) }) { mut v =>
+    v.row("toolbar",ui.Box { h:ui.Sizing.fixed(44.0), pad:ui.Insets.xy(18.0,0.0),gap:7.0,align:.Center,style:bg(mut v,0x131d2b,0.0) }) { mut v =>
         v.spacer("traffic",ui.Sizing.fixed(65.0),.Hug)
         if v.width() > 760.0 {
             brand(s,mut v)
@@ -31,7 +31,7 @@ priv fn toolbar(s: Wall, mut v: ui.View<Msg>) {
 }
 
 priv fn choices(s: Wall, mut v: ui.View<Msg>) {
-    v.row("filters",ui.Box { h:ui.Sizing.fixed(54.0),align:.Center,pad:ui.Insets.xy(14.0,0.0),gap:5.0 }) { mut v =>
+    v.row("filters",ui.Box { h:ui.Sizing.fixed(38.0),align:.Center,pad:ui.Insets.xy(14.0,0.0),gap:5.0 }) { mut v =>
         if s.local { act(mut v,"addForm","+ DVR 추가",false) }
         if !s.ids.is_empty() {
             if s.ids.len() > 1 { act(mut v,"prevDVR","‹",false) }
@@ -80,11 +80,14 @@ priv fn camera(s: Wall, mut v: ui.View<Msg>, i: u64, w: f32, h: f32) {
             let badge = ui.Box { w:.Hug,h:ui.Sizing.fixed(21.0),pad:ui.Insets.xy(6.0,0.0),gap:5.0,align:.Center,style:pill }
             v.col("overlay",ui.Box { h:.Fill,justify:.End,pad:ui.Insets.all(5.0) }) { mut v =>
                 v.row("caption",ui.Box { align:.Center }) { mut v =>
-                    v.row("name",ui.Box { max_w:w-(if w >= 210.0 { 139.0 } else if w >= 165.0 { 93.0 } else if w >= 120.0 { 60.0 } else { 10.0 }),..badge }) { mut v =>
-                        ink(mut v,"CH ${t.channel}",0xffffff,11.0,true)
+                    let detail = s.focus == i || s.tiles.len() == 1
+                    let reserve = if !detail { 10.0 } else if w >= 210.0 { 139.0 } else if w >= 165.0 { 93.0 } else if w >= 120.0 { 60.0 } else { 10.0 }
+                    let room = w-reserve-(if detail { 60.0 } else { 14.0 })-(if s.detect && t.motion { 16.0 } else { 0.0 })
+                    let named = room >= 36.0 && i < s.channels.len() && !s.channels[i].is_empty()
+                    v.row("name",ui.Box { max_w:w-reserve,..badge }) { mut v =>
+                        if detail || !named { ink(mut v,"CH ${t.channel}",0xffffff,11.0,true) }
                         if s.detect && t.motion { ink(mut v,"●",0xffab5c,11.0,true) }
-                        if w >= 145.0 && i < s.channels.len() {
-                            let room = w - (if w >= 210.0 { 192.0 } else if w >= 165.0 { 151.0 } else { 118.0 })
+                        if named {
                             let name = s.channels[i]
                             let font = ui.Font { size_pt:11.0,face:ui.FACE_REGULAR,explicit_face:true }
                             if v.measure_text(name,font) <= room { ink(mut v,name,0xf0f4fa,11.0,false) }
@@ -92,7 +95,7 @@ priv fn camera(s: Wall, mut v: ui.View<Msg>, i: u64, w: f32, h: f32) {
                         }
                     }
                     fill(mut v)
-                    if w >= 120.0 && t.last > 0 {
+                    if detail && w >= 120.0 && t.last > 0 {
                         v.row("stats",badge) { mut v =>
                             if w >= 210.0 && t.fps > 0 { ink(mut v,"${t.fps} fps",0xe2eaf5,10.0,false) }
                             if w >= 165.0 { ink(mut v,if t.gpu { "GPU" } else { "CPU" },0x9fc6fc,10.0,true) }
@@ -233,7 +236,7 @@ priv fn dashboard(s: Wall, mut v: ui.View<Msg>) {
         }
         return
     }
-    let top:f32 = if s.compact { 32.0 } else if s.tab == 0 || s.standalone { 68.0 } else { 122.0 }
+    let top:f32 = if s.compact { 32.0 } else if s.tab == 0 || s.standalone { 44.0 } else { 82.0 }
     let height = std.f32.max(1.0,v.height()-top-46.0)
     if s.compact { v.spacer("bar",.Hug,ui.Sizing.fixed(32.0)) }
     else {

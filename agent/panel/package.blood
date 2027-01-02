@@ -1,0 +1,14 @@
+Package {
+    name: "agentpanel"
+    src: "."
+    entry: "agentpanel.main"
+    ffi: Ffi {
+        symbols: ["ops_read", "ops_send"]
+        common: Link { c_sources: ["pipe.c"] }
+        windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+    }
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+    ]
+}

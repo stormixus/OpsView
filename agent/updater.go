@@ -305,10 +305,15 @@ func DownloadAndInstall(downloadURL string) error {
 
 // AutoUpdateLoop periodically checks for updates and silently installs them.
 // Runs until stop is closed. Recovers from errors and keeps looping.
-func AutoUpdateLoop(stop <-chan struct{}) {
+func AutoUpdateLoop(stop <-chan struct{}) { autoUpdateLoop(stop, nil) }
+
+// The operator can wake the existing signed updater, never select a URL,
+// version or binary. Coalesce duplicate requests and limit remote checks.
+func autoUpdateLoop(stop, requested <-chan struct{}) {
 	// Initial delay before first check
 	select {
 	case <-time.After(60 * time.Second):
+	case <-requested:
 	case <-stop:
 		return
 	}
@@ -317,6 +322,7 @@ func AutoUpdateLoop(stop <-chan struct{}) {
 	defer ticker.Stop()
 
 	for {
+		last := time.Now()
 		// Skip auto-update in dev builds
 		if Version != "dev" {
 			func() {
@@ -342,11 +348,23 @@ func AutoUpdateLoop(stop <-chan struct{}) {
 			}()
 		}
 
-		select {
-		case <-ticker.C:
-			// Loop continues
-		case <-stop:
+		if !waitUpdate(stop, requested, ticker.C, last) {
 			return
+		}
+	}
+}
+
+func waitUpdate(stop, requested <-chan struct{}, scheduled <-chan time.Time, last time.Time) bool {
+	for {
+		select {
+		case <-stop:
+			return false
+		case <-scheduled:
+			return true
+		case <-requested:
+			if time.Since(last) >= time.Minute {
+				return true
+			}
 		}
 	}
 }

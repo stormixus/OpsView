@@ -44,7 +44,7 @@ pub fn ops_tiles_encode(mut out: [u8], src: [u8], coords: [u8], pitch: u64, widt
         if jpeg {
             let dst = image.Image { w:(stride/4).to_u32(),h:rows.to_u32(),pixels:Vec.filled(stride*rows,0) }
             convert_tile(tile,pitch,mut dst)
-            let .Ok(jpg) = try image.jpeg_encode_420(dst,85) else { return 0 }
+            let .Ok(jpg) = try image.jpeg_encode_420(dst,if adaptive == 2 { 68 } else { 85 }) else { return 0 }
             frame = move jpg
         } else {
             for j in 0..rows { raw.copy_from_slice(j*stride,tile,j*pitch,stride) }

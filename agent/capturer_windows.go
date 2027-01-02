@@ -523,3 +523,9 @@ func comCall(obj uintptr, method int, args ...uintptr) uintptr {
 	r, _, _ := syscall.SyscallN(comVtbl(obj)[method], allArgs...)
 	return uintptr(r)
 }
+
+func (c *DXGICapturer) setCongested(on bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.encoder.congested = on
+}

@@ -1,0 +1,41 @@
+// stdin is the private anonymous pipe inherited from the agent. Never
+// block the UI turn while waiting for a partial frame.
+#include <stdint.h>
+#ifdef _WIN32
+#include <windows.h>
+int32_t ops_read(uint8_t *p, uint64_t n) {
+    HANDLE h = GetStdHandle(STD_INPUT_HANDLE);
+    DWORD avail, got;
+    if (!PeekNamedPipe(h, NULL, 0, NULL, &avail, NULL)) return -1;
+    if (!avail) return 0;
+    return ReadFile(h,p,avail < n ? avail : (DWORD)n,&got,NULL) ? (int32_t)got : -1;
+}
+#else
+#include <poll.h>
+#include <unistd.h>
+#include <errno.h>
+int32_t ops_read(uint8_t *p, uint64_t n) {
+    struct pollfd f = {0,POLLIN,0};
+    if (poll(&f,1,0) <= 0) return 0;
+    ssize_t got = read(0,p,n);
+    if (got < 0 && errno == EINTR) return 0;
+    return got > 0 ? (int32_t)got : -1;
+}
+#endif
+
+
+// One short newline-delimited command at a time on the UI thread.
+void ops_send(const uint8_t *p, uint64_t len) {
+    while (len) {
+#ifdef _WIN32
+        DWORD n;
+        if (!WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), p, (DWORD)len, &n, NULL)) return;
+#else
+        ssize_t n = write(STDOUT_FILENO, p, len);
+        if (n < 0 && errno == EINTR) continue;
+#endif
+        if (n <= 0) return;
+        p += n;
+        len -= n;
+    }
+}

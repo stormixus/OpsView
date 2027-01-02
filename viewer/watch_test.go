@@ -195,3 +195,25 @@ func TestViewerCollageTab(t *testing.T) {
 	}
 	v.stop()
 }
+
+func TestCatalogPreferredDVR(t *testing.T) {
+	var out bytes.Buffer
+	v := viewer{output: &output{w: &out}, view: command{Count: 16}}
+	v.cfg.DVRs = []proto.DVRInfo{{ID: 1, Name: "HIKVISION DVR2"}, {ID: 4, Name: "Hikvision DVR 1"}}
+	v.catalog(t.Context())
+	if v.view.DVR != 4 {
+		t.Fatal(v.view.DVR)
+	}
+	v.view.DVR = 1
+	v.catalog(t.Context())
+	if v.view.DVR != 1 {
+		t.Fatal("selection overwritten")
+	}
+	v.view.DVR = 0
+	v.cfg.DVRs = v.cfg.DVRs[:1]
+	v.catalog(t.Context())
+	if v.view.DVR != 1 {
+		t.Fatal("fallback")
+	}
+	v.stop()
+}

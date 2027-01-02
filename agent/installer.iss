@@ -17,7 +17,11 @@ CloseApplications=yes
 RestartApplications=no
 
 [Files]
-Source: "opsview-agent.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "opsview-agent.exe"; DestDir: "{app}"; Flags: ignoreversion; AfterInstall: VerifyAgent
+
+#if FileExists("opsview-panel.exe")
+Source: "opsview-panel.exe"; DestDir: "{app}"; Flags: ignoreversion
+#endif
 
 [Icons]
 Name: "{group}\OpsView Agent"; Filename: "{app}\opsview-agent.exe"
@@ -36,6 +40,45 @@ Filename: "{app}\opsview-agent.exe"; Description: "OpsView Agent 실행"; Flags:
 Filename: "{app}\opsview-agent.exe"; Flags: nowait; Check: IsSilentInstall
 
 [Code]
+var
+  PreviousHash: String;
+  ProbeFailed: Boolean;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Path: String;
+begin
+  if (CurStep = ssInstall) and WizardSilent then begin
+    Path := ExpandConstant('{app}\opsview-agent.exe');
+    if FileExists(Path) then PreviousHash := GetSHA256OfFile(Path);
+  end;
+end;
+
+procedure VerifyAgent;
+var
+  Code: Integer;
+begin
+  ProbeFailed := True;
+  if not Exec(ExpandConstant('{app}\opsview-agent.exe'), '--verify-install',
+              ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Code) then
+    RaiseException('Cannot start OpsView Agent');
+  if Code <> 0 then RaiseException('OpsView startup check failed');
+  ProbeFailed := False;
+end;
+
+procedure DeinitializeSetup;
+var
+  Path: String;
+  Code: Integer;
+begin
+  if ProbeFailed and (PreviousHash <> '') then begin
+    Path := ExpandConstant('{app}\opsview-agent.exe');
+    if FileExists(Path) then
+      if GetSHA256OfFile(Path) = PreviousHash then
+        Exec(Path, '', ExpandConstant('{app}'), SW_SHOWNORMAL, ewNoWait, Code);
+  end;
+end;
+
 function IsSilentInstall: Boolean;
 begin
   Result := WizardSilent;

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -279,6 +280,7 @@ func (v *viewer) watch(parent context.Context, controls <-chan command, pin, pat
 		}
 	}()
 	ready := false
+	haveCatalog := false
 	for {
 		select {
 		case <-ctx.Done():
@@ -320,6 +322,13 @@ func (v *viewer) watch(parent context.Context, controls <-chan command, pin, pat
 			case proto.MsgSurvConfig:
 				var cfg proto.SurvConfig
 				if json.Unmarshal(b, &cfg) == nil {
+					// A publisher reconnect broadcasts the catalog again, even
+					// when the active camera sources and layout did not change.
+					// Always reinitialize on a new watcher session.
+					if haveCatalog && sameCatalog(v.cfg, cfg) {
+						continue
+					}
+					haveCatalog = true
 					v.cfg = cfg
 					v.catalog(ctx)
 				}
@@ -354,6 +363,7 @@ func (v *viewer) catalog(ctx context.Context) {
 	var ids []int
 	var names []string
 	found := false
+	var preferred int64
 	for _, d := range v.cfg.DVRs {
 		if d.ID <= 0 {
 			continue
@@ -364,6 +374,9 @@ func (v *viewer) catalog(ctx context.Context) {
 			name = fmt.Sprintf("DVR %d", d.ID)
 		}
 		names = append(names, name)
+		if preferred == 0 && strings.EqualFold(strings.Join(strings.Fields(name), ""), "HIKVISIONDVR1") {
+			preferred = d.ID
+		}
 		found = found || d.ID == v.view.DVR
 	}
 	if len(ids) == 0 {
@@ -371,6 +384,9 @@ func (v *viewer) catalog(ctx context.Context) {
 	}
 	if !found && len(ids) > 0 {
 		v.view.DVR = int64(ids[0])
+		if preferred != 0 {
+			v.view.DVR = preferred
+		}
 		v.view.Page = 0
 	}
 	v.event(ctx, "catalog", "", ids, names)
@@ -451,10 +467,12 @@ func (v *viewer) selectView(parent context.Context, c command) {
 		for i, channel := range channels {
 			go func() {
 				slot := &slots[i]
-				err := peer.camera(ctx, c.DVR, channel, ticket(ctx), progress.rtpWriter(i, channels, func(frame []byte) error {
+				q := newCameraQueue(ctx, func(frame []byte) error {
 					slot.takeOver()
 					return write(frame)
-				}))
+				})
+				err := peer.camera(q.ctx, c.DVR, channel, ticket(ctx), progress.rtpWriter(i, channels, q.push))
+				q.stop()
 				if ctx.Err() != nil {
 					return
 				}
@@ -476,4 +494,8 @@ func (v *viewer) selectView(parent context.Context, c command) {
 	if c.Mode == 0 {
 		v.startPeers()
 	}
+}
+
+func sameCatalog(a, b proto.SurvConfig) bool {
+	return a.AgentID == b.AgentID && slices.Equal(a.DVRs, b.DVRs) && slices.Equal(a.Channels, b.Channels)
 }

@@ -1,0 +1,144 @@
+namespace agentpanel
+
+priv extern service Pipe {
+    fn send(data:[u8]) = "ops_send"
+    fn read(mut buf:[u8]) -> i32 = "ops_read"
+}
+
+@derive(std.Json)
+priv struct Status {
+    state:str
+    load:str
+    address:str
+    site:str
+    quality:u64
+    auto:bool
+    pin:str
+    note:str
+}
+
+@derive(std.Json)
+priv struct Action {
+    action:str
+    address:str
+    site:str
+    quality:u64
+    auto:bool
+}
+
+priv enum Msg { Click {id:str}, Edit {site:bool,value:str} }
+
+priv struct Panel {
+    status:Status = Status {state:"연결 확인 중",load:"",address:"",site:"",quality:1080,auto:false,pin:"",note:""}
+    ready:bool=false
+    reveal:bool=false
+    pending:str=""
+}
+
+priv fn shell(_s:Panel,mut sh:ui.app.Shell<u8,Msg>){ sh.window(1,"OpsView Agent",570.0,520.0) }
+
+priv fn label(mut v:ui.View<Msg>,text:str,size:f32,tint:u32){
+    let st=v.style(ui.Style {color:.Some(ui.Color.from_rgb(tint,1.0)),font:ui.Font {size_pt:size,face:ui.FACE_SEMIBOLD,explicit_face:true}})
+    v.label_styled(text,st)
+}
+
+priv fn button(mut v:ui.View<Msg>,id:str,title:str,active:bool){
+    let st=v.style(ui.Style {radius:7.0,pad:ui.Insets.xy(14.0,9.0),bg:.Some(ui.Color.from_rgb(if active {0x5de2cb}else{0x26354a},1.0)),color:.Some(ui.Color.from_rgb(if active {0x072023}else{0xe2ecfa},1.0))})
+    v.button_styled(id,title,st,.Click {id:id.clone()})
+}
+
+priv fn draw(_id:u8,s:Panel,mut v:ui.View<Msg>){
+    let bg=v.style(ui.Style {bg:.Some(ui.Color.from_rgb(0x0c1421,1.0))})
+    v.col("panel",ui.Box {h:.Fill,pad:ui.Insets.xy(26.0,36.0),gap:14.0,style:bg}) {mut v =>
+        v.row("title",ui.Box {gap:18.0,align:.Center}){mut v =>
+            label(mut v,"OpsView Agent",22.0,0xffffff)
+            label(mut v,s.status.state,14.0,0x5de2cb)
+        }
+        label(mut v,s.status.load,14.0,0xafc2dd)
+        if s.ready {
+            for i in 0..2 {
+                let title=if i==0 {"릴레이 주소"}else{"지점 ID"}
+                label(mut v,title,13.0,0xa7bddc)
+                let f=v.style(ui.Style {radius:6.0,pad:ui.Insets.all(10.0),bg:.Some(ui.Color.from_rgb(0x192638,1.0)),color:.Some(ui.Color.from_rgb(0xf3f7ff,1.0))})
+                v.field("edit$i",title,if i==0 {s.status.address.clone()}else{s.status.site.clone()},ui.FieldSpec {style:f,h:ui.Sizing.fixed(36.0)}){move next =>
+                    Msg.Edit {site:i==1,value:move next}
+                }
+            }
+            v.row("resolution",ui.Box {gap:8.0}){mut v =>
+                button(mut v,"hd","720p",s.status.quality==720)
+                button(mut v,"full","1080p",s.status.quality==1080)
+                button(mut v,"auto",if s.status.auto {"자동 시작 켜짐"}else{"자동 시작 꺼짐"},s.status.auto)
+            }
+            v.row("access",ui.Box {gap:12.0,align:.Center}){mut v =>
+                button(mut v,"pin",if s.reveal {"PIN 숨기기"}else{"PIN 보기"},false)
+                if s.reveal {label(mut v,s.status.pin,16.0,0xffffff)}
+            }
+            v.row("actions",ui.Box {gap:8.0}){mut v =>
+                button(mut v,"save","저장",true)
+                button(mut v,"check","업데이트 확인",false)
+                button(mut v,"advanced","DVR · 고급 설정",false)
+            }
+            label(mut v,s.status.note,13.0,0xffd28b)
+        }
+    }
+}
+
+priv fn on(mut s:Panel,move msg:Msg,mut _cmds:ui.Cmds<Msg>){
+    match move msg {
+        .Edit {site,value} => {if value.len()<=512 { if site {s.status.site=move value}else{s.status.address=move value} }}
+        .Click {id} => {
+            if id=="pin" {s.reveal = !s.reveal}
+            else if id=="auto" {s.status.auto = !s.status.auto}
+            else if id=="hd" {s.status.quality=720}
+            else if id=="full" {s.status.quality=1080}
+            else {s.pending=move id}
+        }
+    }
+}
+
+pub fn main()->u8 {
+    provide {ui.WindowHost,Pipe} {
+        let runner=ui.app.Runner.open<u8,Msg>()
+        defer runner.close()
+        runner.set_idle_wait_ms(120)
+        let s=Panel {}
+        let buf:Vec<u8> = Vec.filled(8192,0)
+        let line:Vec<u8> = []
+        while runner.next(mut s,shell,draw,on){
+            if !s.pending.is_empty(){
+                let data=std.json.encode(Action {action:s.pending.clone(),address:s.status.address.clone(),site:s.status.site.clone(),quality:s.status.quality,auto:s.status.auto})
+                data.push("\n")
+                Pipe.send(std.bytes.of_str(data))
+                s.pending=""
+            }
+            let n=Pipe.read(mut buf)
+            if n<0{return 0}
+            for i in 0..n.to_u64(){
+                if buf[i]!=10 {
+                    if line.len()>=8192{return 1}
+                    line.push(buf[i])
+                    continue
+                }
+                let .Ok(txt)=try line.to_str() else{return 1}
+                let .Ok(update)=try std.json.decode<Status>(txt) else{return 1}
+                if s.ready {
+                    s.status.state=update.state.clone()
+                    s.status.load=update.load.clone()
+                    s.status.note=update.note.clone()
+                }
+                else {
+                    s.status=move update
+                    s.ready=true
+                }
+                line.clear()
+                runner.invalidate(1)
+            }
+        }
+        0
+    }
+}
+
+test "PIN remains hidden until requested" {
+    let state = Panel {}
+    assert !state.reveal && !state.ready && state.pending.is_empty()
+}

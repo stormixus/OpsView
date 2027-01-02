@@ -5,7 +5,7 @@ Package {
     src: "."
     caps: [.Scheduler]
     ffi: Ffi {
-        symbols: ["ops_read", "ops_decoded", "ops_send", "ops_video"]
+        symbols: ["ops_read", "ops_decoded", "ops_send", "ops_video", "ops_activity"]
         common: Link { c_sources: ["pipe.c"] }
         windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
     }

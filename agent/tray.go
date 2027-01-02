@@ -5,8 +5,10 @@ package main
 import (
 	_ "embed"
 	"log"
+	"os"
 	"os/exec"
 	"sync"
+	"time"
 
 	"github.com/getlantern/systray"
 )
@@ -66,7 +68,7 @@ func onTrayReady(cfg Config) {
 		for {
 			select {
 			case <-mSettings.ClickedCh:
-				showSettings()
+				go openAgentPanel()
 			case <-mAutoStart.ClickedCh:
 				if mAutoStart.Checked() {
 					mAutoStart.Uncheck()
@@ -216,5 +218,22 @@ func syncTrayAutoStart(enabled bool) {
 		trayAutoStartItem.Check()
 	} else {
 		trayAutoStartItem.Uncheck()
+	}
+}
+
+// Exercise the installed tray executable before Setup finishes. No publisher.
+func verifyTray() {
+	timeout := time.AfterFunc(12*time.Second, func() { os.Exit(12) })
+	defer timeout.Stop()
+	ready := make(chan struct{})
+	systray.Run(func() {
+		systray.SetIcon(trayIcon)
+		close(ready)
+		systray.Quit()
+	}, func() {})
+	select {
+	case <-ready:
+	default:
+		os.Exit(13)
 	}
 }

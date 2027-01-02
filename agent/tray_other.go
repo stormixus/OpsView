@@ -46,3 +46,5 @@ func syncTrayAutoStart(enabled bool) {
 func restartAgentIfRunning() {
 	// Not implemented on non-Windows
 }
+
+func verifyTray() {}

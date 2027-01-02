@@ -72,3 +72,36 @@ int32_t ops_video(unsigned op, unsigned slot, uint8_t *data, size_t len) {
     return -1;
 #endif
 }
+
+// The Blood UI runs in a separate process. Scope the activity to this
+// process and to live playback, without preventing display or system sleep.
+// Called only on the UI thread. The common FFI translation unit is C.
+#ifdef __APPLE__
+#include <objc/message.h>
+#include <objc/runtime.h>
+static id playback_token;
+static id noarg(id obj, const char *name) {
+    return ((id (*)(id, SEL))objc_msgSend)(obj, sel_registerName(name));
+}
+#endif
+void ops_activity(uint32_t active) {
+#ifdef __APPLE__
+    if (!!active == !!playback_token) return;
+    id proc = noarg((id)objc_getClass("NSProcessInfo"), "processInfo");
+    if (active) {
+        id reason = ((id (*)(id, SEL, const char *))objc_msgSend)(
+            (id)objc_getClass("NSString"), sel_registerName("stringWithUTF8String:"), "OpsView live playback");
+        // NSActivityUserInitiatedAllowingIdleSystemSleep
+        const unsigned long options = 0xffffffUL & ~(1UL << 20);
+        id token = ((id (*)(id, SEL, unsigned long, id))objc_msgSend)(
+            proc, sel_registerName("beginActivityWithOptions:reason:"), options, reason);
+        playback_token = noarg(token, "retain");
+    } else {
+        ((void (*)(id, SEL, id))objc_msgSend)(proc, sel_registerName("endActivity:"), playback_token);
+        ((void (*)(id, SEL))objc_msgSend)(playback_token, sel_registerName("release"));
+        playback_token = nil;
+    }
+#else
+    (void)active;
+#endif
+}

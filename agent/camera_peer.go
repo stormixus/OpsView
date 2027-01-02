@@ -187,10 +187,10 @@ func sendCamera(ctx context.Context, u *base.URL, offer string, reply func(strin
 	case <-time.After(10 * time.Second):
 		return context.DeadlineExceeded
 	}
-	return forwardCamera(ctx, u, track)
+	return liveSources.watch(ctx, u, track.WriteRTP)
 }
 
-func forwardCamera(ctx context.Context, u *base.URL, track *webrtc.TrackLocalStaticRTP) error {
+func readCamera(ctx context.Context, u *base.URL, publish func([]*rtp.Packet, bool)) error {
 	tcp := gortsplib.ProtocolTCP
 	c := &gortsplib.Client{Scheme: u.Scheme, Host: u.Host, Protocol: &tcp, ReadTimeout: 6 * time.Second, WriteTimeout: 6 * time.Second}
 	if err := c.Start(); err != nil {
@@ -251,8 +251,8 @@ func forwardCamera(ctx context.Context, u *base.URL, track *webrtc.TrackLocalSta
 		}
 		for _, out := range packets {
 			out.Timestamp = pkt.Timestamp
-			_ = track.WriteRTP(out)
 		}
+		publish(packets, key)
 	})
 	if _, err = c.Play(nil); err != nil {
 		return err

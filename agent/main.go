@@ -24,6 +24,13 @@ func logPath() string {
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--verify-install" {
+		if !verifyInstallCodecs() {
+			os.Exit(11)
+		}
+		verifyTray()
+		return
+	}
 	// Set up file logging
 	lp := logPath()
 	os.MkdirAll(filepath.Dir(lp), 0755)

@@ -44,14 +44,27 @@ type Tile struct {
 
 // EncodeFrameDelta serialises a FrameDelta into a binary payload.
 func EncodeFrameDelta(fd *FrameDelta) []byte {
+	return encodeDelta(nil, 0, fd)
+}
+
+// MarshalDelta reuses only the caller-owned buffer. Reuse after synchronous send.
+func MarshalDelta(dst []byte, fd *FrameDelta) []byte {
+	b := encodeDelta(dst, HeaderSize, fd)
+	EncodeHeader(b, MsgFrameDelta, uint32(len(b)-HeaderSize))
+	return b
+}
+func encodeDelta(dst []byte, prefix int, fd *FrameDelta) []byte {
 	// Calculate total size.
 	size := FrameDeltaHeaderSize
 	for i := range fd.Tiles {
 		size += TileHeaderSize + len(fd.Tiles[i].Data)
 	}
 
-	buf := make([]byte, size)
-	off := 0
+	if cap(dst) < size+prefix {
+		dst = make([]byte, size+prefix)
+	}
+	buf := dst[:size+prefix]
+	off := prefix
 
 	binary.LittleEndian.PutUint32(buf[off:], fd.Seq)
 	off += 4

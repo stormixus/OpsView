@@ -34,6 +34,9 @@ func (e *tileEncoder) encodeBatch(src []byte, pitch, w, h int, tiles []proto.Til
 	var mode C.uint32_t
 	if adaptive {
 		mode = 1
+		if e.congested {
+			mode = 2
+		}
 	}
 	const batch = 32
 	var coords [batch * 4]byte

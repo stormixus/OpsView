@@ -47,6 +47,7 @@ type Agent struct {
 	survMgr     *SurveillanceManager
 	stopped     chan struct{}
 	stopOnce    sync.Once
+	updateCheck chan struct{}
 	snapshotSem chan struct{} // bounds concurrent snapshot handlers
 
 	thumbMu     sync.Mutex       // guards lastThumbAt
@@ -57,6 +58,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 	a := &Agent{
 		cfg:         cfg,
 		stopped:     make(chan struct{}),
+		updateCheck: make(chan struct{}, 1),
 		snapshotSem: make(chan struct{}, 8),
 	}
 	a.profile.Store(int32(cfg.Profile))
@@ -66,7 +68,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 func (a *Agent) Run() {
 	a.superviseLoop("selfHealLoop", a.selfHealLoop)    // lifetime DVR self-recovery (independent of the connect loop)
 	go a.runGuarded("eventManager", a.runEventManager) // ISAPI DVR event consumers (lifetime-scoped, independent of connect loop)
-	go a.runGuarded("autoUpdate", func() { AutoUpdateLoop(a.stopped) })
+	go a.runGuarded("autoUpdate", func() { autoUpdateLoop(a.stopped, a.updateCheck) })
 	for {
 		select {
 		case <-a.stopped:
@@ -471,6 +473,11 @@ func (a *Agent) handleAgentControl(payload []byte) {
 		return
 	}
 	switch ctrl.Action {
+	case "check-update":
+		select {
+		case a.updateCheck <- struct{}{}:
+		default:
+		}
 	case "reconnect", "rediscover":
 		log.Printf("[agent] agent-control: %s — re-discovering all DVRs", ctrl.Action)
 		go a.runGuarded("reconnectAllDVRs", a.reconnectAllDVRs)
@@ -583,7 +590,12 @@ func (a *Agent) applySurvMeta(payload []byte) {
 }
 
 func (a *Agent) captureLoop() {
-	ticker := time.NewTicker(time.Second / time.Duration(a.cfg.FPSMax))
+	rate := newCaptureRate(a.cfg.FPSMin, a.cfg.FPSMax)
+	ticker := time.NewTicker(rate.period())
+	var frameBuf []byte
+	if q, ok := a.capturer.(interface{ setCongested(bool) }); ok {
+		q.setCongested(false)
+	}
 	defer ticker.Stop()
 
 	heartbeat := time.NewTicker(5 * time.Second)
@@ -630,8 +642,7 @@ func (a *Agent) captureLoop() {
 				Tiles:     tiles,
 			}
 
-			payload := proto.EncodeFrameDelta(fd)
-			msg := proto.MarshalMessage(proto.MsgFrameDelta, payload)
+			frameBuf = proto.MarshalDelta(frameBuf, fd)
 
 			a.connMu.Lock()
 			conn := a.conn
@@ -641,9 +652,19 @@ func (a *Agent) captureLoop() {
 				return
 			}
 
-			if err := a.wsWrite(conn, msg); err != nil {
+			started := time.Now()
+			if err := a.wsWrite(conn, frameBuf); err != nil {
 				log.Printf("[agent] send error: %v", err)
 				return // Will reconnect in Run() loop
+			}
+			if rate.observe(time.Since(started)) {
+				ticker.Reset(rate.period())
+				if q, ok := a.capturer.(interface{ setCongested(bool) }); ok {
+					q.setCongested(rate.fps < rate.high)
+				}
+			}
+			if cap(frameBuf) > 8<<20 {
+				frameBuf = nil
 			}
 		}
 	}

@@ -1,9 +1,9 @@
-name: Viewer preflight
+name: OpsView Windows preflight
 
 on:
   push:
     tags:
-      - "viewer-check-0.18.14*"
+      - "ops-check-21-*"
 
 permissions:
   contents: read
@@ -21,10 +21,6 @@ jobs:
             goos: windows
             goarch: amd64
             artifact: opsview-viewer-windows-amd64
-          - os: macos-latest
-            goos: darwin
-            goarch: arm64
-            artifact: opsview-viewer-darwin-arm64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -118,85 +114,19 @@ jobs:
           } finally {
             Get-Process opsview-ui,opsview-viewer -ErrorAction SilentlyContinue | Stop-Process -Force
           }
-      - name: Verify TURN and native H264 on macOS
-        if: matrix.goos == 'darwin'
-        run: |
-          export OPSVIEW_TEST_WALL="$PWD/viewer/build/bin/opsview-viewer.app/Contents/MacOS/OpsView.app/Contents/MacOS/opsview-ui"
-          go test -count=1 -v -run '^TestNative(TurnMedia|SixteenCameras)$' ./viewer
-      - name: Import signing certificate
-        if: matrix.goos == 'darwin'
-        env:
-          HAS_CERT: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 != '' }}
-        run: |
-          echo "${{ secrets.APPLE_CERTIFICATE_P12_BASE64 }}" | base64 --decode > cert.p12
-          KEYCHAIN=build.keychain-db
-          security create-keychain -p actions $KEYCHAIN
-          security set-keychain-settings -lut 900 $KEYCHAIN
-          security unlock-keychain -p actions $KEYCHAIN
-          security import cert.p12 -k $KEYCHAIN -P "${{ secrets.APPLE_CERTIFICATE_PASSWORD }}" -T /usr/bin/codesign
-          security set-key-partition-list -S apple-tool:,apple: -s -k actions $KEYCHAIN
-          security list-keychains -d user -s $KEYCHAIN login.keychain
-          rm cert.p12
 
-      - name: Sign app
-        if: matrix.goos == 'darwin'
-        run: |
-          codesign --force --options runtime --sign "${{ secrets.APPLE_SIGNING_IDENTITY }}" viewer/build/bin/opsview-viewer.app/Contents/MacOS/OpsView.app
-          # Sign the entire app bundle
-          codesign --deep --force --options runtime \
-            --sign "${{ secrets.APPLE_SIGNING_IDENTITY }}" \
-            --entitlements viewer/build/entitlements.plist \
-            viewer/build/bin/opsview-viewer.app
-
-      - name: Notarize app
-        if: matrix.goos == 'darwin'
-        env:
-          HAS_CERT: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 != '' }}
-        run: |
-          ditto -c -k --keepParent viewer/build/bin/opsview-viewer.app notarize.zip
-          xcrun notarytool submit notarize.zip \
-            --apple-id "${{ secrets.APPLE_ID }}" \
-            --password "${{ secrets.APPLE_ID_PASSWORD }}" \
-            --team-id "${{ secrets.APPLE_TEAM_ID }}" \
-            --wait
-          xcrun stapler staple viewer/build/bin/opsview-viewer.app
-          rm notarize.zip
-
-      - name: Package viewer (macOS)
-        if: matrix.goos == 'darwin'
-        run: |
-          mkdir -p dmg-stage
-          cp -R viewer/build/bin/opsview-viewer.app dmg-stage/
-          ln -s /Applications dmg-stage/Applications
-          hdiutil create -volname "OpsView Viewer" \
-            -srcfolder dmg-stage \
-            -ov -format UDZO \
-            ${{ matrix.artifact }}.dmg
-          rm -rf dmg-stage
-
-
-      - name: Verify signed macOS replacement and rollback
-        if: matrix.goos == 'darwin'
-        run: |
-          export OPSVIEW_TEST_DMG="$PWD/${{ matrix.artifact }}.dmg"
-          go test -count=1 -v -run '^TestViewerDMG$' ./viewer
-
-      - name: Sign viewer update
+      - name: Check agent and native settings
+        if: always() && !cancelled()
         shell: bash
-        env:
-          ED25519_UPDATE_PRIVATE_KEY: ${{ secrets.ED25519_UPDATE_PRIVATE_KEY }}
         run: |
-          set -eu
-          if [[ "$RUNNER_OS" == macOS ]]; then
-            file=opsview-viewer-darwin-arm64.dmg
-          else
-            file=opsview-viewer-windows-amd64-setup.exe
-          fi
-          go run ./viewer/cmd/updatesign sign "$file"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.artifact }}
-          path: |
-            opsview-viewer-*.dmg*
-            opsview-viewer-*-setup.exe*
-          if-no-files-found: error
+          export CGO_ENABLED=0
+          go test -count=1 -run 'Test(SharedCamera|DirectCamera|ControlUpdate|PanelSave|CapturePressure|InstalledCodecs)' ./agent
+          cd agent/panel
+          blood check
+          blood build -o ../opsview-panel.exe
+          cd ..
+          go build -ldflags="-H windowsgui" -o opsview-agent.exe .
+      - name: Verify agent install, reject broken replacement and check rollback
+        shell: pwsh
+        working-directory: agent
+        run: ./windows-preflight.ps1
