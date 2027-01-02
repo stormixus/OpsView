@@ -1,0 +1,48 @@
+name: Windows agent validation
+on:
+  push:
+    tags: ['agent-check-1813-*']
+permissions:
+  contents: write
+jobs:
+  validate:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25'
+          cache-dependency-path: viewer/go.sum
+      - name: Fetch pinned cross build
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -H 'Accept: application/octet-stream' repos/stormixus/OpsView/releases/assets/987071163 > input.zip
+          echo '1fa8d77490c2e6b7c951b3ceb0ef8873dac98800c4b436262dff533fe6c294b5  input.zip' | sha256sum -c -
+          unzip -o input.zip -d agent
+      - name: Test codecs, install and confirm launch
+        working-directory: agent
+        run: |
+          .\tiles.exe -test.v -test.run '^(TestTileEquivalence|TestZstdDesktop|TestAutoReturnsToLossless)$'
+          if ($LASTEXITCODE -ne 0) { throw "codec test failed $LASTEXITCODE" }
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DMyAppVersion=0.18.13 installer.iss
+          if ($LASTEXITCODE -ne 0) { throw 'package failed' }
+          $dir = "$env:RUNNER_TEMP\OpsTest"
+          $setup = Start-Process .\opsview-agent-setup.exe -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$dir`"" -PassThru
+          if (!$setup.WaitForExit(60000) -or $setup.ExitCode -ne 0) { throw 'install failed' }
+          Start-Sleep 8
+          $app = Get-Process opsview-agent | Where-Object Path -eq "$dir\opsview-agent.exe"
+          if (!$app -or !(Test-Path "$env:APPDATA\opsview-agent\agent.log")) { throw 'startup failed' }
+          if ((Get-FileHash $app.Path).Hash -ne (Get-FileHash .\opsview-agent.exe).Hash) { throw 'unexpected binary' }
+          Stop-Process -Id $app.Id
+      - name: Sign verified installer
+        env:
+          ED25519_UPDATE_PRIVATE_KEY: ${{ secrets.ED25519_UPDATE_PRIVATE_KEY }}
+        run: go run ./viewer/cmd/updatesign sign agent/opsview-agent-setup.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: opsview-agent
+          path: agent/opsview-agent-setup.exe*
+          if-no-files-found: error
