@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -272,25 +273,16 @@ func (v *viewer) watch(parent context.Context, controls <-chan command, pin, pat
 			}
 		}
 	}()
-	var screen desktop
-	defer screen.close()
 	defer func() {
 		if v.stop != nil {
 			v.stop()
 		}
 	}()
-	ready, dirty := false, false
-	tick := time.NewTicker(50 * time.Millisecond)
-	defer tick.Stop()
+	ready := false
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-tick.C:
-			if dirty && v.view.Tab != 1 && screen.frame != nil {
-				v.write(ctx, screen.frame)
-				dirty = false
-			}
 		case c := <-controls:
 			if ready && c.Action == "view" {
 				prev := v.view
@@ -303,7 +295,6 @@ func (v *viewer) watch(parent context.Context, controls <-chan command, pin, pat
 				} else {
 					v.selectView(ctx, c)
 				}
-				dirty = true
 			}
 		case data, ok := <-input:
 			if !ok {
@@ -338,8 +329,19 @@ func (v *viewer) watch(parent context.Context, controls <-chan command, pin, pat
 					v.peer.answer(p)
 				}
 			case proto.MsgFullFrame, proto.MsgFrameDelta:
-				if screen.apply(b, h.Type == proto.MsgFullFrame) == nil {
-					dirty = true
+				if len(b) < proto.FrameDeltaHeaderSize {
+					continue
+				}
+				// Each ReadMessage owns its buffer. Reuse the last eight bytes
+				// of its OVP header for the native pipe without copying tiles.
+				frame := data[proto.HeaderSize-8:]
+				frame[0], frame[1], frame[6], frame[7] = 252, 0, 0, 0
+				if h.Type == proto.MsgFullFrame {
+					frame[1] = 1
+				}
+				binary.BigEndian.PutUint32(frame[2:], uint32(len(b)))
+				if err := v.write(ctx, frame); err != nil {
+					return err
 				}
 			case proto.MsgError:
 				return errAuth

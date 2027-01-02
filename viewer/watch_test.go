@@ -70,6 +70,7 @@ func TestWatchEndpoint(t *testing.T) {
 }
 
 func TestNativeWatcher(t *testing.T) {
+	payload := proto.EncodeFrameDelta(&proto.FrameDelta{Width: 128, Height: 128, TileSize: 128, TileCount: 1, Tiles: []proto.Tile{{Codec: proto.CodecZstdRawBGRA, DataLen: 3, Data: []byte{9, 7, 5}}}})
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 	defer cancel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -102,6 +103,8 @@ func TestNativeWatcher(t *testing.T) {
 		ws.WriteMessage(2, proto.MarshalMessage(proto.MsgReady, nil))
 		b, _ := json.Marshal(proto.SurvConfig{DVRs: []proto.DVRInfo{{ID: 2, Name: "Lab"}}, Channels: []proto.ChannelInfo{{DVRID: 2, ChNum: 3, Enabled: true}, {DVRID: 2, ChNum: 9, Enabled: false}, {DVRID: 2, ChNum: 5, Enabled: true}}})
 		ws.WriteMessage(2, proto.MarshalMessage(proto.MsgSurvConfig, b))
+		ws.WriteMessage(2, proto.MarshalMessage(proto.MsgFullFrame, payload))
+		ws.WriteMessage(2, proto.MarshalMessage(proto.MsgFrameDelta, payload))
 	}))
 	defer srv.Close()
 	var out bytes.Buffer
@@ -128,6 +131,12 @@ func TestNativeWatcher(t *testing.T) {
 		}
 		if kind == "grid" && (len(ev.Numbers) != 6 || ev.Numbers[0] != 2 || ev.Numbers[5] != 5) {
 			t.Fatal(ev.Numbers)
+		}
+	}
+	for _, flag := range []byte{1, 0} {
+		header := out.Next(8)
+		if len(header) != 8 || header[0] != 252 || header[1] != flag || int(binary.BigEndian.Uint32(header[2:])) != len(payload) || !bytes.Equal(out.Next(len(payload)), payload) {
+			t.Fatal("desktop tile pipe lost frame type or payload")
 		}
 	}
 }

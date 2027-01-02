@@ -1,0 +1,115 @@
+namespace opswall
+
+priv struct DesktopFrame {
+    w: u64 = 0
+    h: u64 = 0
+    dirty: bool = false
+    rgba: Vec<u8> = []
+    tile: Vec<u8> = []
+    zstd: std.compress.zstd.DecompressScratch
+}
+
+priv fn new_desktop() -> DesktopFrame {
+    DesktopFrame { zstd:std.compress.zstd.DecompressScratch.new() }
+}
+
+// Validate the complete envelope before changing any persistent pixels.
+priv fn valid_desktop(data: [u8], count: u64) -> bool {
+    let at: u64 = 22
+    for _ in 0..count {
+        if at+10 > data.len() { return false }
+        at += 10+std.bytes.load_u32_le(data,at+6).to_u64()
+    }
+    at == data.len()
+}
+
+priv fn apply_desktop(mut d: DesktopFrame, data: [u8], full: bool) {
+    if data.len() < 22 { return }
+    let w = std.bytes.load_u16_le(data,14).to_u64()
+    let h = std.bytes.load_u16_le(data,16).to_u64()
+    let size = std.bytes.load_u16_le(data,18).to_u64()
+    let count = std.bytes.load_u16_le(data,20).to_u64()
+    if w == 0 || h == 0 || w*h > 4096*2160 || size == 0 || size > 4096 { return }
+    if !valid_desktop(data,count) { return }
+    if full || w != d.w || h != d.h {
+        d.rgba = Vec.filled(w*h*4,0)
+        d.w = w
+        d.h = h
+        d.dirty = true
+    }
+    let at: u64 = 22
+    let remaining = w*h
+    for _ in 0..count {
+        let x = std.bytes.load_u16_le(data,at).to_u64()*size
+        let y = std.bytes.load_u16_le(data,at+2).to_u64()*size
+        let codec = std.bytes.load_u16_le(data,at+4)
+        let n = std.bytes.load_u32_le(data,at+6).to_u64()
+        let payload = data[at+10..at+10+n]
+        at += 10+n
+        if x >= w || y >= h { continue }
+        let tw = std.num.min(w-x,size)
+        let th = std.num.min(h-y,size)
+        if tw*th > remaining { break }
+        remaining -= tw*th
+        let bytes = tw*th*4
+        d.tile.clear()
+        if codec == 1 {
+            let .Ok(header) = try std.compress.zstd.inspect_frame_header(payload) else { continue }
+            if header.window > 67108864 { continue }
+            let decoded = std.compress.zstd.decompress_with_scratch_into(payload,bytes,mut d.zstd,mut d.tile) ?? 0
+            if decoded != bytes { continue }
+        } else if codec == 2 {
+            let .Ok(dim) = try image.decode_jpeg_into(payload,image.Caps { max_pixels:tw*th },image.JpegOptions {},mut d.tile) else { continue }
+            let (iw,ih) = dim
+            if iw.to_u64() != tw || ih.to_u64() != th { continue }
+        } else { continue }
+        if d.tile.len() != bytes { continue }
+        for row in 0..th {
+            let base = ((y+row)*w+x)*4
+            if codec == 2 {
+                d.rgba.copy_from_slice(base,d.tile,row*tw*4,tw*4)
+            } else {
+                for col in 0..tw {
+                    let j = base+col*4
+                    let i = (row*tw+col)*4
+                    d.rgba[j] = d.tile[i+2]
+                    d.rgba[j+1] = d.tile[i+1]
+                    d.rgba[j+2] = d.tile[i]
+                    d.rgba[j+3] = 255
+                }
+            }
+        }
+        d.dirty = true
+    }
+}
+
+test "desktop deltas preserve neighbours and reject truncated packets" {
+    let d = new_desktop()
+    let jpg = image.jpeg_encode_420(image.Image { w:2,h:2,pixels:Vec.filled(16,255) },85) ?? []
+    let data: Vec<u8> = Vec.filled(32+jpg.len(),0)
+    data[14] = 3
+    data[16] = 2
+    data[18] = 2
+    data[20] = 1
+    data[26] = 2
+    std.bytes.store_u32_le_slice(mut data,28,jpg.len().to_u32())
+    data.copy_from_slice(32,jpg,0,jpg.len())
+    apply_desktop(mut d,data,true)
+    assert d.rgba.len() == 24 && d.rgba[0] > 245 && d.rgba[3] == 255
+    let z = std.compress.zstd.compress([55,22,11,0,99,88,77,0])
+    data[22] = 1
+    data[26] = 1
+    std.bytes.store_u32_le_slice(mut data,28,z.len().to_u32())
+    data.copy_from_slice(32,z,0,z.len())
+    apply_desktop(mut d,data[0..32+z.len()],false)
+    assert d.rgba[0] > 245 && d.rgba[8] == 11 && d.rgba[9] == 22 && d.rgba[10] == 55 && d.rgba[11] == 255 && d.rgba[20] == 77
+    d.dirty = false
+    for i in 0..(32+z.len()) { apply_desktop(mut d,data[0..i],true) }
+    assert !d.dirty && d.rgba[8] == 11
+    data[32] = 0
+    apply_desktop(mut d,data[0..32+z.len()],false)
+    assert !d.dirty && d.rgba[8] == 11
+    data[20] = 0
+    apply_desktop(mut d,data[0..22],true)
+    assert d.dirty && d.rgba[8] == 0
+}

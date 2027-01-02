@@ -7,8 +7,8 @@ case "$1" in
   windows) platform=windows-x86_64.zip ;;
   *) exit 1 ;;
 esac
-archive="blood-0.0.28-$platform"
-url=https://github.com/anomalyco/blood/releases/download/v0.0.28
+archive="blood-0.0.30-$platform"
+url=https://github.com/anomalyco/blood/releases/download/v0.0.30
 cd "$(mktemp -d)"
 curl --fail --location --retry 3 "$url/SHA256SUMS.txt" -o sums
 curl --fail --location --retry 3 "$url/$archive" -o "$archive"

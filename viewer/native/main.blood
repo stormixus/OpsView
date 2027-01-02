@@ -126,6 +126,7 @@ pub fn main() -> u8 {
         let detectors: Vec<vision.Motion> = []
         let result = vision.motion_result()
         let s = Wall {}
+        let screen = new_desktop()
         let tick: u64 = 0
         let buf: Vec<u8> = Vec.filled(35389448, 0)
         let have: u64 = 0
@@ -166,6 +167,11 @@ pub fn main() -> u8 {
                 if have < want { continue }
                 if want == 8 {
                     want += std.bytes.load_u32_be(buf, 2).to_u64()
+                    if buf[0] == 252 && want > buf.len() && want <= 67108872 {
+                        let larger: Vec<u8> = Vec.filled(want,0)
+                        larger.copy_from_slice(0,buf,0,8)
+                        buf = move larger
+                    }
                     if want > buf.len() || want == 8 { return 1 }
                     continue
                 }
@@ -176,6 +182,7 @@ pub fn main() -> u8 {
                     let line = std.text.from_utf8_slice(buf[8..end]) ?? ""
                     if (try std.json.decode<Event>(line)) is .Ok(e) {
                         let reset = e.kind == "offline" || e.kind == "connecting" || e.kind == "retry" || e.kind == "error"
+                        if reset { screen = new_desktop() }
                         if reset || e.kind == "grid" {
                             if runner.take_slot(0) is .Some(slot) {
                                 for t in 0..s.tiles.len() {
@@ -210,17 +217,8 @@ pub fn main() -> u8 {
                     }
                     continue
                 }
-                if buf[0] == 254 {
-                    let w = std.bytes.load_u16_be(buf,6).to_u64()
-                    if w == 0 || (end-8) % (4*w) != 0 { continue }
-                    let h = (end-8)/(4*w)
-                    if runner.take_slot(0) is .Some(slot) {
-                        s.desktop.image = slot.sh.replace_image(s.desktop.image,buf[8..end],w,h)
-                        s.desktop.ratio = w.to_f32()/h.to_f32()
-                        s.desktop.last = now
-                        runner.restore_slot(0,move slot)
-                        runner.invalidate(1)
-                    }
+                if buf[0] == 252 {
+                    apply_desktop(mut screen,buf[8..end],buf[1] == 1)
                     continue
                 }
                 let i = (buf[0] & 63).to_u64()
@@ -244,6 +242,18 @@ pub fn main() -> u8 {
                 append_bytes(mut jobs[i].packets,buf[0..end])
                 queued += end
                 if queued >= 4194304 { break }
+            }
+            // Keep every delta, including when CCTV alone is visible. Upload
+            // at most once per UI turn, using the newest complete composite.
+            if screen.dirty && s.tab != 1 {
+                if runner.take_slot(0) is .Some(slot) {
+                    s.desktop.image = slot.sh.replace_image(s.desktop.image,screen.rgba,screen.w,screen.h)
+                    s.desktop.ratio = screen.w.to_f32()/screen.h.to_f32()
+                    s.desktop.last = now
+                    screen.dirty = false
+                    runner.restore_slot(0,move slot)
+                    runner.invalidate(1)
+                }
             }
             if queued == 0 { continue }
             for i in 0..jobs.len() {
