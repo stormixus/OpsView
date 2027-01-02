@@ -17,7 +17,7 @@ CloseApplications=yes
 RestartApplications=no
 
 [Files]
-Source: "opsview-agent.exe"; DestDir: "{app}"; Flags: ignoreversion; AfterInstall: VerifyAgent
+Source: "opsview-agent.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 #if FileExists("opsview-panel.exe")
 Source: "opsview-panel.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -44,26 +44,21 @@ var
   PreviousHash: String;
   ProbeFailed: Boolean;
 
-procedure CurStepChanged(CurStep: TSetupStep);
-var
-  Path: String;
-begin
-  if (CurStep = ssInstall) and WizardSilent then begin
-    Path := ExpandConstant('{app}\opsview-agent.exe');
-    if FileExists(Path) then PreviousHash := GetSHA256OfFile(Path);
-  end;
-end;
-
-procedure VerifyAgent;
+function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Code: Integer;
+  Path: String;
 begin
+  Result := 'OpsView startup check failed';
+  Path := ExpandConstant('{app}\opsview-agent.exe');
+  if WizardSilent and FileExists(Path) then PreviousHash := GetSHA256OfFile(Path);
   ProbeFailed := True;
-  if not Exec(ExpandConstant('{app}\opsview-agent.exe'), '--verify-install',
-              ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Code) then
-    RaiseException('Cannot start OpsView Agent');
-  if Code <> 0 then RaiseException('OpsView startup check failed');
+  ExtractTemporaryFile('opsview-agent.exe');
+  if not Exec(ExpandConstant('{tmp}\opsview-agent.exe'), '--verify-install',
+              ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code) then Exit;
+  if Code <> 0 then Exit;
   ProbeFailed := False;
+  Result := '';
 end;
 
 procedure DeinitializeSetup;
