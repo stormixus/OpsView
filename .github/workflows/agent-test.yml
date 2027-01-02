@@ -25,9 +25,9 @@ jobs:
       - name: Test codecs, install and confirm launch
         working-directory: agent
         run: |
-          .\tiles.exe -test.v -test.run '^(TestTileEquivalence|TestZstdDesktop|TestAutoReturnsToLossless)$'
+          .\tiles.exe '-test.v' '-test.run' '^(TestTileEquivalence|TestZstdDesktop|TestAutoReturnsToLossless)$'
           if ($LASTEXITCODE -ne 0) { throw "codec test failed $LASTEXITCODE" }
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DMyAppVersion=0.18.13 installer.iss
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" '/DMyAppVersion=0.18.13' installer.iss
           if ($LASTEXITCODE -ne 0) { throw 'package failed' }
           $dir = "$env:RUNNER_TEMP\OpsTest"
           $setup = Start-Process .\opsview-agent-setup.exe -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$dir`"" -PassThru
